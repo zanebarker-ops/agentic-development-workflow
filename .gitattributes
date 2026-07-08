@@ -1,0 +1,5 @@
+# Canonical line endings: the repo is LF everywhere (see ADR-001). Windows
+# working copies check out LF too, ending the CRLF-vs-LF "modified" noise and
+# the bash-on-CRLF script failures.
+* text=auto eol=lf
+*.sh text eol=lf

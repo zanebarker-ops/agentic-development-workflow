@@ -10,8 +10,8 @@ The small TypeScript library in `src/` is the **demo target** — the codebase
 the agents plan against and modify. The pipeline itself lives in `.agents/`,
 `.claude/`, and `.github/workflows/`.
 
-**Phase status:** Phase 0 (skeleton + single-vendor worker) — see
-[§ Roadmap](#roadmap).
+**Phase status:** Phase 0 (skeleton + single-vendor worker) — verified live
+end-to-end on issue #1 (2026-07-08). See [§ Roadmap](#roadmap).
 
 ## How work flows (Phase 0)
 
@@ -82,12 +82,18 @@ ever committed; gitleaks scans every push (`ci.yml`).
 ## One-time setup
 
 1. Add the `ANTHROPIC_API_KEY` secret (above).
-2. Run the **setup-labels** workflow (Actions tab → setup-labels → Run
+2. Enable **Settings → Actions → General → Workflow permissions → "Allow
+   GitHub Actions to create and approve pull requests."** `a3-execute` opens
+   the draft PR with the workflow token; without this, `gh pr create` fails
+   with "GitHub Actions is not permitted to create or approve pull requests"
+   and the run escalates `agent:blocked`.
+3. Run the **setup-labels** workflow (Actions tab → setup-labels → Run
    workflow) to sync the label set from `.github/labels.json`.
-3. Configure branch protection on `main` (Settings → Branches): require the
-   `checks` job from `ci.yml`, disallow direct pushes. Do this **before**
-   merging agent PRs.
-4. Open an issue describing a small change and label it `agent:queued`.
+4. Configure branch protection on `main` (Settings → Branches): require the
+   `ci.yml` checks (they attach to the branch SHA via the dispatched run — see
+   [ADR-001](docs/adr/ADR-001-agentic-workflow.md) §11), disallow direct
+   pushes. Do this **before** merging agent PRs.
+5. Open an issue describing a small change and label it `agent:queued`.
 
 ## Repository layout
 

@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/zanebarker-ops/agentic-development-workflow/.agents/schema/verdict.schema.json",
+  "title": "Normalized review verdict",
+  "description": "The only shape the aggregator reads. Every vendor adapter must emit exactly this on stdout. Ambiguous or unparseable output is recorded as FAILED by the aggregator, never as passed.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["seat", "vendor", "model", "verdict", "severity", "findings", "summary"],
+  "properties": {
+    "seat": {
+      "type": "string",
+      "description": "Seat id as declared in .agents/policy.yml, e.g. review-correctness",
+      "minLength": 1
+    },
+    "vendor": {
+      "type": "string",
+      "enum": ["anthropic", "openai", "google", "xai"]
+    },
+    "model": {
+      "type": "string",
+      "description": "Resolved concrete model id used for this verdict",
+      "minLength": 1
+    },
+    "verdict": {
+      "type": "string",
+      "enum": ["APPROVE", "REDO"]
+    },
+    "severity": {
+      "type": "string",
+      "description": "Highest severity among findings; none when findings is empty",
+      "enum": ["P1", "P2", "P3", "none"]
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["file", "line", "issue", "severity"],
+        "properties": {
+          "file": { "type": "string" },
+          "line": { "type": "integer", "minimum": 0 },
+          "issue": { "type": "string", "minLength": 1 },
+          "severity": { "type": "string", "enum": ["P1", "P2", "P3"] }
+        }
+      }
+    },
+    "summary": {
+      "type": "string",
+      "description": "One paragraph",
+      "minLength": 1
+    }
+  }
+}

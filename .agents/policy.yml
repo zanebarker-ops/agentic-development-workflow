@@ -1,0 +1,89 @@
+# ============================================================================
+# .agents/policy.yml — the autonomy dial and single source of truth for
+# checkpoints, budgets, round caps, and seat->vendor/model bindings.
+#
+# Dialing autonomy up or down is an edit to THIS file, never a workflow
+# rewrite. Workflows and scripts read this file via
+# .agents/scripts/policy-get.mjs; nothing else may hardcode a model ID.
+#
+# Values here are ENFORCED by scripts and workflow steps (deterministic),
+# not by prompt instructions. See docs/agentic-workflow-design.md §5, §6, §9.
+# ============================================================================
+version: 1
+owner: zanebarker-ops                # mentioned on every agent:blocked escalation
+
+# Autonomy: gate = block until human approves; notify = proceed + inform; off = silent
+checkpoints:
+  plan_approval:       gate          # default: human approves every plan
+  scope_change:        gate          # plan drift discovered mid-execution re-gates
+  merge_staging:       notify        # no staging branch yet; applies if one is added
+  merge_production:    gate
+  budget_escalation:   gate          # frontier-tier spend or cap breach
+  round_cap_exhausted: gate          # review loop didn't converge
+
+risk_overrides:                      # labels that force gates regardless of dial
+  "risk:high": { merge_staging: gate }
+  "size:L":    { plan_approval: gate }
+
+budgets:
+  per_issue_usd: 15
+  monthly_usd: 400
+  frontier_tier_requires_approval: true
+
+round_caps:                          # from production convergence data (design §5)
+  small_diff: 3                      # <=10 changed lines
+  medium_diff: 7                     # <=100 changed lines
+  large_diff: 20                     # >100 lines or net-new files
+  hard_cap: 25                       # then agent:blocked
+  ship_after_clean_rounds: 5         # no P1 findings in N rounds -> ship
+
+# ----------------------------------------------------------------------------
+# Seats. mode: "off" | "shadow" | "binding".
+# Every NEW seat ships in shadow and flips to binding only after a human has
+# reviewed 5-10 PRs of its verdicts (design §9, kill switches).
+# vendors: ordered preference list; adapters own the API mechanics.
+# Invariant (enforced by aggregate-verdicts.mjs): the worker's vendor never
+# holds a binding veto over its own PR.
+# ----------------------------------------------------------------------------
+seats:
+  triage:
+    mode: "off"                      # Phase 3
+    vendors: [anthropic]
+    model: claude-haiku-4-5-20251001
+  planner:
+    mode: "binding"                  # active since Phase 0
+    vendors: [anthropic]
+    model: claude-opus-4-8           # frontier tier: plans are cheap, rework isn't
+  worker:
+    mode: "binding"                  # active since Phase 0
+    vendors: [anthropic]
+    model: claude-sonnet-5
+    escalation_model: claude-opus-4-8  # default fails 2x -> escalate a tier
+  plan-review-1:
+    mode: "off"                      # Phase 1 (needs OPENAI_API_KEY)
+    vendors: [openai, google]
+    model: gpt-5
+  plan-review-2:
+    mode: "off"                      # Phase 1 (needs GEMINI_API_KEY)
+    vendors: [google, openai]
+    model: gemini-2.5-pro
+  review-correctness:
+    mode: "off"                      # Phase 1 in shadow, Phase 2 binding
+    vendors: [openai, google]
+    model: gpt-5
+  review-security:
+    mode: "off"                      # Phase 1 in shadow, Phase 2 binding
+    vendors: [google, openai]
+    model: gemini-2.5-pro
+  review-quality:
+    mode: "off"                      # advisory only, any spare vendor
+    vendors: [xai, openai, google]
+    model: grok-4
+  post-merge-verifier:
+    mode: "off"                      # Phase 3
+    vendors: [anthropic]
+    model: claude-haiku-4-5-20251001
+  janitor:
+    mode: "off"                      # Phase 3
+    vendors: [anthropic]
+    model: claude-haiku-4-5-20251001

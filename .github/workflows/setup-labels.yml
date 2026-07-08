@@ -6,6 +6,7 @@ on:
   workflow_dispatch: {}
 
 permissions:
+  contents: read # actions/checkout needs read access to fetch the repo
   issues: write
 
 jobs:

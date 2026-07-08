@@ -55,7 +55,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
       - run: npm ci --ignore-scripts
 
@@ -147,6 +147,6 @@ jobs:
         run: |
           gh issue edit "$ISSUE_NUMBER" --add-label "agent:blocked" || true
           gh issue edit "$ISSUE_NUMBER" --remove-label "agent:planning" || true
-          printf '@%s 🛑 **Planning failed** and needs a human. Nothing will proceed on this issue until the label `agent:blocked` is removed and it is re-queued.\n\nWorkflow run: %s\n' \
+          printf '@%s 🛑 **Planning failed** and needs a human. Nothing will proceed on this issue until the label agent:blocked is removed and it is re-queued.\n\nWorkflow run: %s\n' \
             "$REPO_OWNER" "$RUN_URL" > /tmp/blocked.md
           gh issue comment "$ISSUE_NUMBER" --body-file /tmp/blocked.md || true

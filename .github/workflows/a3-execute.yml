@@ -67,7 +67,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
       - run: npm ci --ignore-scripts
 
@@ -117,7 +117,7 @@ jobs:
             {
               printf '@%s ✋ **Scope change reported by the worker** — execution stopped at the scope_change checkpoint (plan needs revision, not improvisation).\n\n' "$REPO_OWNER"
               cat .agents/out/scope-change.md
-              printf '\nTo continue: comment `/replan` with guidance, then re-approve the revised plan.\n\nWorkflow run: %s\n' "$RUN_URL"
+              printf '\nTo continue: comment /replan with guidance, then re-approve the revised plan.\n\nWorkflow run: %s\n' "$RUN_URL"
             } > /tmp/scope-change-comment.md
             gh issue comment "$ISSUE_NUMBER" --body-file /tmp/scope-change-comment.md
             exit 1
@@ -181,6 +181,6 @@ jobs:
         run: |
           gh issue edit "$ISSUE_NUMBER" --add-label "agent:blocked" || true
           gh issue edit "$ISSUE_NUMBER" --remove-label "agent:executing" || true
-          printf '@%s 🛑 **Execution failed** and needs a human. Nothing will proceed on this issue until `agent:blocked` is removed.\n\nWorkflow run: %s\n' \
+          printf '@%s 🛑 **Execution failed** and needs a human. Nothing will proceed on this issue until agent:blocked is removed.\n\nWorkflow run: %s\n' \
             "$REPO_OWNER" "$RUN_URL" > /tmp/blocked.md
           gh issue comment "$ISSUE_NUMBER" --body-file /tmp/blocked.md || true

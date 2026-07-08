@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Multi-model agentic development pipeline; the TypeScript app in src/ is the demo target the agents work on.",
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "scripts": {
     "lint": "eslint .",

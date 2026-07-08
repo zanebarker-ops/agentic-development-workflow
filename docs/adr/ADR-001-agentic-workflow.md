@@ -14,7 +14,7 @@ never prompt instructions.
 
 ## Confidence-gate answers (owner, 2026-07-08)
 
-1. **Target stack:** none existed (empty repo). A minimal TypeScript/Node 20
+1. **Target stack:** none existed (empty repo). A minimal TypeScript/Node 22
    library (`src/`, vitest, eslint, strict tsc) was scaffolded as the demo
    target so agents have something real to plan against. CI matches it.
 2. **Vendor credentials:** `ANTHROPIC_API_KEY` only for now. OpenAI/Gemini/xAI
@@ -75,10 +75,32 @@ never prompt instructions.
     `claude/agentic-workflow-setup-bi4fgo`.
 11. **CI on agent PRs shows via dispatched runs, not `pull_request` checks,**
     until the Phase 2 bot identity exists. Branch protection should therefore
-    require the `checks` job by name; dispatched runs attach to the same SHA.
+    require the `ci.yml` jobs by name; the dispatched run's check-runs attach
+    to the same SHA. Verified live on issue #1: the bot-opened `pull_request`
+    run is gated to `action_required` and runs nothing, while the dispatched
+    `workflow_dispatch` run's three check-runs (`checks`, `secret-scan`,
+    `workflow-lint`) attach to the head SHA and pass — so `gh pr checks` and
+    the legacy combined-status can read empty/pending even though the required
+    check-runs are green.
+12. **`setup-labels` needed `contents: read`.** A workflow `permissions:` block
+    is exhaustive — any scope omitted defaults to `none`. `setup-labels.yml`
+    granted only `issues: write`, so `actions/checkout` could not fetch (GitHub
+    masks the 403 as `remote: Repository not found`) and the label sync was
+    skipped. Fixed in PR #2 by adding `contents: read`. Lesson: every workflow
+    that checks out the repo must grant `contents: read` explicitly.
+13. **GitHub Actions must be allowed to create PRs.** `a3-execute` opens the
+    draft PR with the `GITHUB_TOKEN`, which requires the repo setting **"Allow
+    GitHub Actions to create and approve pull requests"**
+    (`can_approve_pull_request_reviews=true`), off by default. Without it
+    `gh pr create` fails with "GitHub Actions is not permitted to create or
+    approve pull requests" and the run escalates `agent:blocked`. Added as a
+    one-time setup step; a Phase 2 GitHub App would supersede it.
 
 ## Consequences
 
+- **Verified live end-to-end on 2026-07-08:** issue #1 was driven
+  queued → plan → `plan:approved` → worker → workflow-opened draft PR → CI
+  green → merged (PR #3), exercising both AI seats and the deterministic tail.
 - Labeling an issue `agent:queued` produces a reviewed plan; `plan:approved`
   produces a draft PR — with zero terminal sessions.
 - The human gate surface is exactly two labels in Phase 0.

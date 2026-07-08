@@ -95,6 +95,12 @@ never prompt instructions.
     `gh pr create` fails with "GitHub Actions is not permitted to create or
     approve pull requests" and the run escalates `agent:blocked`. Added as a
     one-time setup step; a Phase 2 GitHub App would supersede it.
+14. **`ci.yml` needs `pull-requests: read` for gitleaks.** On `pull_request`
+    events `gitleaks-action` lists the PR's commits via the API; with only
+    `contents: read` that call 403s ("Resource not accessible by integration")
+    and `secret-scan` fails on every PR — while `push`/`workflow_dispatch` runs
+    scan the git range and are unaffected, which hid it. Granting
+    `pull-requests: read` fixes it.
 
 ## Consequences
 

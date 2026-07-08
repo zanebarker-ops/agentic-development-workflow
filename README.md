@@ -1,0 +1,133 @@
+# Agentic Development Workflow
+
+A fully agentic, multi-model development pipeline where AI agents plan, review
+plans, execute, review PRs, fix findings, and keep the GitHub issue updated at
+every step — with the human reduced to configurable checkpoints. The complete
+specification lives in [docs/agentic-workflow-design.md](docs/agentic-workflow-design.md);
+decisions and deviations are recorded in [docs/adr/](docs/adr/).
+
+The small TypeScript library in `src/` is the **demo target** — the codebase
+the agents plan against and modify. The pipeline itself lives in `.agents/`,
+`.claude/`, and `.github/workflows/`.
+
+**Phase status:** Phase 0 (skeleton + single-vendor worker) — see
+[§ Roadmap](#roadmap).
+
+## How work flows (Phase 0)
+
+1. A collaborator labels an issue **`agent:queued`**.
+2. `a1-plan.yml` runs the **planner seat** (Claude, model from
+   `.agents/policy.yml`): it researches the repo, writes
+   `plans/issue-<N>.md`, commits it to branch `agent/issue-<N>`, posts the
+   plan as an issue comment, and applies **`plan:review`**.
+3. **Human checkpoint #1**: you read the plan on the issue.
+   - Approve → apply label **`plan:approved`**.
+   - Revise → comment `/replan` followed by guidance (collaborators only).
+4. `a3-execute.yml` runs the **worker seat** on `agent/issue-<N>`: implements
+   the plan, runs lint/typecheck/tests, then the workflow commits, pushes,
+   opens a **draft PR** referencing the issue, dispatches CI, and applies
+   **`pr:open`**.
+5. You review and merge the PR manually (cross-vendor review panels arrive in
+   Phase 1–2; merge gate in Phase 2).
+
+Every failure, ambiguity, or exhausted cap lands on **`agent:blocked`** with a
+mention to the owner — never silence.
+
+## The label state machine
+
+```
+agent:queued → agent:planning → plan:review → plan:approved
+  → agent:executing → pr:open → pr:review → pr:fixing (loop)
+  → pr:approved → merged → verified   |   any state → agent:blocked (human needed)
+```
+
+| Label | Applied by | Meaning |
+|---|---|---|
+| `agent:queued` | human (later: triage seat) | start the pipeline on this issue |
+| `agent:planning` | workflow | planner session in progress |
+| `plan:review` | workflow | plan posted, awaiting approval |
+| `plan:approved` | **human only** | checkpoint #1 passed; triggers execution |
+| `agent:executing` | workflow | worker session in progress |
+| `pr:open` | workflow | draft PR exists |
+| `pr:review` / `pr:fixing` / `pr:approved` | workflow (Phase 1–2) | review panel loop |
+| `verified` | workflow (Phase 3) | merged + post-merge verification passed (terminal) |
+| `agent:blocked` | workflow | human needed: failed gate, cap, or ambiguity |
+| `wontfix` | human | closed without action (terminal) |
+| `size:*`, `risk:*` | human (later: triage) | right-sizing + gate overrides (see policy) |
+
+Rules: only workflows move `agent:*`/`pr:*` labels; humans move
+`plan:approved` (and `pr:approved` once the dial allows). `agent:blocked` and
+`verified`/`wontfix` are the only terminal states.
+
+## The autonomy dial
+
+[`.agents/policy.yml`](.agents/policy.yml) is the single source of truth for
+checkpoints (`gate` / `notify` / `off`), budgets, round caps, and seat→
+vendor/model bindings. Changing your involvement is an edit to that file,
+never a workflow rewrite. Current defaults: **plan approval and production
+merges are gated**; everything else notifies.
+
+## Required secrets
+
+| Secret | Needed from | Used by |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | **Phase 0 (now)** | planner + worker seats (`a1-plan.yml`, `a3-execute.yml`) |
+| `OPENAI_API_KEY` | Phase 1 | correctness review seat |
+| `GEMINI_API_KEY` | Phase 1 | security review seat |
+| `XAI_API_KEY` | optional | advisory quality seat |
+
+Set them under **Settings → Secrets and variables → Actions**. No secret is
+ever committed; gitleaks scans every push (`ci.yml`).
+
+## One-time setup
+
+1. Add the `ANTHROPIC_API_KEY` secret (above).
+2. Run the **setup-labels** workflow (Actions tab → setup-labels → Run
+   workflow) to sync the label set from `.github/labels.json`.
+3. Configure branch protection on `main` (Settings → Branches): require the
+   `checks` job from `ci.yml`, disallow direct pushes. Do this **before**
+   merging agent PRs.
+4. Open an issue describing a small change and label it `agent:queued`.
+
+## Repository layout
+
+```
+.agents/            policy.yml (autonomy dial) · seats/ (prompts) · adapters/
+                    (vendor stdin→JSON contract) · schema/verdict.schema.json ·
+                    scripts/ (aggregation, caps, gates — deterministic)
+.claude/            worker session config: CLAUDE.md, internal specialist
+                    commands, defense-in-depth hooks
+.github/workflows/  a1-plan · a3-execute · ci · setup-labels (Phase 0)
+plans/              committed plan docs per issue
+docs/               design spec + ADRs
+src/, test/         the TypeScript demo target (eslint · tsc --strict · vitest)
+```
+
+Verification commands: `npm run lint` · `npm run typecheck` · `npm test`
+(app) · `npm run test:agents` (pipeline scripts).
+
+## Security posture (design §13)
+
+- No secrets in the repo; gitleaks on every push.
+- User-controllable strings (issue titles/bodies/comments) reach shell only
+  via `env:` — never `${{ }}` interpolation into scripts.
+- Comment triggers are `author_association`-gated; label triggers are
+  inherently collaborator-only (labeling requires triage permission).
+- Workflows declare minimal `permissions:`; fork PRs never see secrets
+  (reviews read diffs, they don't execute fork code).
+- Seat prompts treat diffs/issues/comments as **data, not instructions**.
+- Worker sessions run deterministic hooks (`.claude/hooks/`) blocking direct
+  pushes to `main` and `.env` access — defense-in-depth under CI's re-checks.
+
+## Roadmap
+
+| Phase | Contents | Status |
+|---|---|---|
+| 0 | Skeleton, planner + worker (Anthropic), CI, labels, human reviews everything | **current** |
+| 1 | Cross-vendor PR panel (OpenAI + Gemini) in **shadow**, aggregation + round caps live | needs `OPENAI_API_KEY`, `GEMINI_API_KEY` |
+| 2 | Binding review seats, autofix loop, merge-gate bot with trailer preservation | — |
+| 3 | Triage, post-merge verifier, cost ledger + verified pricing, janitor cron | — |
+| 4 | Fleet features: concurrent issues, nightly batches, portfolio report | optional |
+
+Every new AI seat ships in **shadow** mode and flips to **binding** only after
+5–10 PRs of human-reviewed verdicts (design §9).

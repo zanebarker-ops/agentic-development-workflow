@@ -1,0 +1,20 @@
+[
+  { "name": "agent:queued", "color": "FBCA04", "description": "Queued for the planner — applying this starts the pipeline (human/triage-applied)" },
+  { "name": "agent:planning", "color": "1D76DB", "description": "Planner session in progress (workflow-managed)" },
+  { "name": "plan:review", "color": "5319E7", "description": "Plan posted; awaiting panel/human review" },
+  { "name": "plan:approved", "color": "0E8A16", "description": "Plan approved — triggers execution (human-applied)" },
+  { "name": "agent:executing", "color": "1D76DB", "description": "Worker session in progress (workflow-managed)" },
+  { "name": "pr:open", "color": "0052CC", "description": "Draft PR opened by the worker (workflow-managed)" },
+  { "name": "pr:review", "color": "5319E7", "description": "Cross-vendor PR review in progress (Phase 1+)" },
+  { "name": "pr:fixing", "color": "D93F0B", "description": "Worker addressing review findings (Phase 2+)" },
+  { "name": "pr:approved", "color": "0E8A16", "description": "All binding review seats approved (Phase 2+)" },
+  { "name": "verified", "color": "0E8A16", "description": "Merged and post-merge verification passed (terminal)" },
+  { "name": "agent:blocked", "color": "B60205", "description": "Needs the human — failed gate, exhausted cap, or ambiguity. Never silent." },
+  { "name": "wontfix", "color": "FFFFFF", "description": "Closed without action (terminal)" },
+  { "name": "size:XS", "color": "C2E0C6", "description": "Typo/one-liner — skips the plan panel" },
+  { "name": "size:S", "color": "C2E0C6", "description": "One file plus test" },
+  { "name": "size:M", "color": "FEF2C0", "description": "A few files" },
+  { "name": "size:L", "color": "F9D0C4", "description": "Cross-cutting or net-new subsystem — forces plan_approval gate" },
+  { "name": "risk:low", "color": "BFD4F2", "description": "No sensitive paths touched" },
+  { "name": "risk:high", "color": "B60205", "description": "Sensitive paths (auth, payments, migrations, workflows, .agents) — forces gates" }
+]

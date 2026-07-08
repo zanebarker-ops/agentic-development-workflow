@@ -1,0 +1,21 @@
+# One-shot (idempotent) label sync from .github/labels.json.
+# Run manually from the Actions tab, or via `gh workflow run setup-labels.yml`.
+name: setup-labels
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  issues: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sync labels
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: bash .agents/scripts/sync-labels.sh

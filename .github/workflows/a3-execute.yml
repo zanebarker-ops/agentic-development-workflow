@@ -167,6 +167,15 @@ jobs:
         # exception, so CI is triggered explicitly here.
         run: gh workflow run ci.yml --ref "agent/issue-${ISSUE_NUMBER}"
 
+      - name: Dispatch cross-vendor PR panel (shadow, Phase 1)
+        # Same GITHUB_TOKEN limitation — dispatch a4 explicitly. The panel is
+        # advisory in shadow, so a dispatch failure must never fail execution.
+        env:
+          PR_URL: ${{ steps.pr.outputs.url }}
+        run: |
+          PR_NUM=$(gh pr view "$PR_URL" --json number --jq '.number')
+          gh workflow run a4-pr-panel.yml --ref main -f pr="$PR_NUM" || true
+
       - name: Label — pr:open + issue comment
         env:
           PR_URL: ${{ steps.pr.outputs.url }}

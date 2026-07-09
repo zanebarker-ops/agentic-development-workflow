@@ -68,15 +68,15 @@ seats:
     vendors: [google, openai]
     model: gemini-2.5-pro
   review-correctness:
-    mode: "off"                      # Phase 1 in shadow, Phase 2 binding
+    mode: "shadow"                   # Phase 1 shadow (advisory); Phase 2 binding
     vendors: [openai, google]
     model: gpt-5
   review-security:
-    mode: "off"                      # Phase 1 in shadow, Phase 2 binding
+    mode: "shadow"                   # Phase 1 shadow (advisory); Phase 2 binding
     vendors: [google, openai]
     model: gemini-2.5-pro
   review-quality:
-    mode: "off"                      # advisory only, any spare vendor
+    mode: "shadow"                   # advisory only, any spare vendor
     vendors: [xai, openai, google]
     model: grok-4
   post-merge-verifier:

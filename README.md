@@ -10,10 +10,12 @@ The small TypeScript library in `src/` is the **demo target** — the codebase
 the agents plan against and modify. The pipeline itself lives in `.agents/`,
 `.claude/`, and `.github/workflows/`.
 
-**Phase status:** Phase 0 (skeleton + single-vendor worker) — verified live
-end-to-end on issue #1 (2026-07-08). See [§ Roadmap](#roadmap).
+**Phase status:** Phase 1 (cross-vendor PR panel in **shadow**) — Phase 0 was
+verified live end-to-end on issue #1 (2026-07-08); the panel now posts an
+advisory verdict on every agent PR, running keyless via a deterministic stub
+until vendor keys are added. See [§ Roadmap](#roadmap).
 
-## How work flows (Phase 0)
+## How work flows (Phase 0–1)
 
 1. A collaborator labels an issue **`agent:queued`**.
 2. `a1-plan.yml` runs the **planner seat** (Claude, model from
@@ -27,8 +29,12 @@ end-to-end on issue #1 (2026-07-08). See [§ Roadmap](#roadmap).
    the plan, runs lint/typecheck/tests, then the workflow commits, pushes,
    opens a **draft PR** referencing the issue, dispatches CI, and applies
    **`pr:open`**.
-5. You review and merge the PR manually (cross-vendor review panels arrive in
-   Phase 1–2; merge gate in Phase 2).
+5. `a4-pr-panel.yml` (dispatched by a3) runs the **cross-vendor review panel**
+   in **shadow**: reviewer seats from other vendors post an **advisory** verdict
+   table on the PR — non-blocking, no labels move. With no vendor key it runs
+   via a deterministic **stub**; a real `OPENAI_API_KEY`/`GEMINI_API_KEY` turns
+   it into a genuine review with no code change.
+6. You review and merge the PR manually (binding panel + merge gate in Phase 2).
 
 Every failure, ambiguity, or exhausted cap lands on **`agent:blocked`** with a
 mention to the owner — never silence.
@@ -72,12 +78,15 @@ merges are gated**; everything else notifies.
 | Secret | Needed from | Used by |
 |---|---|---|
 | `ANTHROPIC_API_KEY` | **Phase 0 (now)** | planner + worker seats (`a1-plan.yml`, `a3-execute.yml`) |
-| `OPENAI_API_KEY` | Phase 1 | correctness review seat |
-| `GEMINI_API_KEY` | Phase 1 | security review seat |
+| `OPENAI_API_KEY` | Phase 1 (optional in shadow) | correctness review seat |
+| `GEMINI_API_KEY` | Phase 1 (optional in shadow) | security review seat |
 | `XAI_API_KEY` | optional | advisory quality seat |
 
 Set them under **Settings → Secrets and variables → Actions**. No secret is
-ever committed; gitleaks scans every push (`ci.yml`).
+ever committed; gitleaks scans every push (`ci.yml`). In Phase 1 the PR panel
+runs in **shadow** and needs **no vendor key**: absent a key, each seat falls
+back to a deterministic stub. Add a real key (and set `PANEL_STUB: "0"` in
+`a4-pr-panel.yml`) to turn that seat into a genuine review — no code change.
 
 ## One-time setup
 
@@ -103,7 +112,7 @@ ever committed; gitleaks scans every push (`ci.yml`).
                     scripts/ (aggregation, caps, gates — deterministic)
 .claude/            worker session config: CLAUDE.md, internal specialist
                     commands, defense-in-depth hooks
-.github/workflows/  a1-plan · a3-execute · ci · setup-labels (Phase 0)
+.github/workflows/  a1-plan · a3-execute · a4-pr-panel · ci · setup-labels
 plans/              committed plan docs per issue
 docs/               design spec + ADRs
 src/, test/         the TypeScript demo target (eslint · tsc --strict · vitest)
@@ -129,8 +138,8 @@ Verification commands: `npm run lint` · `npm run typecheck` · `npm test`
 
 | Phase | Contents | Status |
 |---|---|---|
-| 0 | Skeleton, planner + worker (Anthropic), CI, labels, human reviews everything | **current** |
-| 1 | Cross-vendor PR panel (OpenAI + Gemini) in **shadow**, aggregation + round caps live | needs `OPENAI_API_KEY`, `GEMINI_API_KEY` |
+| 0 | Skeleton, planner + worker (Anthropic), CI, labels, human reviews everything | done ✓ |
+| 1 | Cross-vendor PR panel (OpenAI + Gemini) in **shadow**, aggregation + round caps live | **current** (runs stubbed; add `OPENAI_API_KEY`/`GEMINI_API_KEY` for real reviews) |
 | 2 | Binding review seats, autofix loop, merge-gate bot with trailer preservation | — |
 | 3 | Triage, post-merge verifier, cost ledger + verified pricing, janitor cron | — |
 | 4 | Fleet features: concurrent issues, nightly batches, portfolio report | optional |

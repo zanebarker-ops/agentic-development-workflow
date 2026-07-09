@@ -1,0 +1,142 @@
+# CROSS-VENDOR PR REVIEW PANEL (design §3, §12) — reviewer seats from vendors
+# other than the worker post an ADVISORY verdict table on the PR.
+#
+# Phase 1 = SHADOW: the seats run and the aggregator computes what it *would*
+# decide if they were binding, but nothing is enforced and no labels move.
+# Calibrate over 5–10 PRs before flipping seats to binding (design §9).
+#
+# Hardening (§13): PR title/body/diff reach the shell only as data files, never
+# via ${{ }} interpolation; seat prompts + adapters treat them as data, not
+# instructions; minimal permissions; no vendor key is ever printed. With no
+# vendor key configured the driver falls back to the deterministic stub adapter
+# (PANEL_STUB) so the panel still runs end-to-end; a real key replaces a stub
+# seat with a genuine review at zero code change.
+#
+# Trigger: dispatched by a3-execute after it opens the draft PR (GITHUB_TOKEN
+# cannot chain events — same reason a3 dispatches ci.yml), or manually.
+name: a4-pr-panel
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "PR number to review"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: a4-pr-panel-${{ github.event.inputs.pr }}
+  cancel-in-progress: true
+
+jobs:
+  panel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PR: ${{ github.event.inputs.pr }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      REPO_OWNER: ${{ github.repository_owner }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      # Vendor keys — absent until the owner adds them; the driver then uses the
+      # stub for any seat whose vendors all lack a key.
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
+      # Fall back to the deterministic stub so shadow runs end-to-end with no
+      # keys. Set to "0" once real keys exist to make missing seats SKIP instead.
+      PANEL_STUB: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+
+      - name: Gather PR inputs as data files (§13.2 — never interpolated)
+        run: |
+          mkdir -p /tmp/panel/out
+          gh pr view "$PR" --json number,title,body,headRefName,baseRefName > /tmp/panel/pr.json
+          gh pr diff "$PR" > /tmp/panel/diff.txt
+          # Context = PR title + body, via jq to a file (data, not instructions).
+          {
+            echo "PR #$PR"
+            jq -r '.title' /tmp/panel/pr.json
+            echo
+            jq -r '.body // ""' /tmp/panel/pr.json
+          } > /tmp/panel/context.txt
+          # Best-effort plan doc: pipeline PRs close an issue whose plan lives on
+          # the head branch.
+          : > /tmp/panel/plan.txt
+          HEAD=$(jq -r '.headRefName' /tmp/panel/pr.json)
+          ISSUE=$(jq -r '.body // ""' /tmp/panel/pr.json | grep -oiE 'closes #[0-9]+' | grep -oE '[0-9]+' | head -1 || true)
+          if [ -n "$ISSUE" ] && git fetch origin "$HEAD" 2>/dev/null; then
+            git show "FETCH_HEAD:plans/issue-${ISSUE}.md" > /tmp/panel/plan.txt 2>/dev/null || true
+          fi
+
+      - name: Run the review panel (shadow — advisory only)
+        run: |
+          node .agents/scripts/run-panel.mjs \
+            --plan-file /tmp/panel/plan.txt \
+            --diff-file /tmp/panel/diff.txt \
+            --context-file /tmp/panel/context.txt \
+            --out-dir /tmp/panel/out | tee /tmp/panel/driver.log
+
+      - name: Aggregate verdicts (deterministic; NOT enforced in shadow)
+        id: agg
+        run: |
+          shopt -s nullglob
+          FILES=(/tmp/panel/out/*.json)
+          if [ ${#FILES[@]} -eq 0 ]; then
+            echo "decision=INERT" >> "$GITHUB_OUTPUT"
+            printf 'No verdicts — no vendor keys configured and the stub is disabled.\n' > /tmp/panel/table.md
+            exit 0
+          fi
+          WORKER_VENDOR=$(node .agents/scripts/policy-get.mjs seats.worker.vendors.0)
+          # review-correctness + review-security are the binding-candidate seats
+          # (design §3); review-quality is always advisory. Non-zero exit (REDO/
+          # BLOCKED) is expected and MUST NOT fail the shadow job.
+          node .agents/scripts/aggregate-verdicts.mjs \
+            --binding review-correctness,review-security \
+            --worker-vendor "$WORKER_VENDOR" \
+            --out /tmp/panel/result.json \
+            --markdown /tmp/panel/table.md \
+            "${FILES[@]}" || true
+          echo "decision=$(jq -r .decision /tmp/panel/result.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Post advisory panel comment (non-blocking)
+        env:
+          DECISION: ${{ steps.agg.outputs.decision }}
+        run: |
+          {
+            echo "## 🔍 Cross-vendor PR panel — **SHADOW (advisory; does not block merge)**"
+            echo
+            echo "_Reviewer seats run and the aggregator shows what it **would** decide if they were binding. Nothing is enforced and no labels move — this calibrates the panel against the noise floor over 5–10 PRs before flipping to binding (design §9, §12)._"
+            echo
+            cat /tmp/panel/table.md
+            echo
+            echo "<details><summary>How seats resolved</summary>"
+            echo
+            echo '```'
+            cat /tmp/panel/driver.log 2>/dev/null || true
+            echo '```'
+            echo "</details>"
+            echo
+            echo "_Add \`OPENAI_API_KEY\` / \`GEMINI_API_KEY\` to replace stub seats with real reviews — no code change. [Workflow run](${RUN_URL})._"
+          } > /tmp/panel/comment.md
+          gh pr comment "$PR" --body-file /tmp/panel/comment.md
+
+      - name: Escalate on infrastructure failure (never silent, §13)
+        if: failure()
+        run: |
+          printf '@%s 🛑 The cross-vendor panel workflow **errored** (an infrastructure failure, not a review verdict). Shadow panel is advisory, so merge is not blocked — but this run produced no verdicts.\n\nRun: %s\n' \
+            "$REPO_OWNER" "$RUN_URL" > /tmp/panel/err.md
+          gh pr comment "$PR" --body-file /tmp/panel/err.md || true

@@ -1,0 +1,152 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  extractReviewedBy,
+  stripReviewedBy,
+  verifyTrailers,
+  checksSatisfied,
+  buildSquashBody,
+  evaluate,
+} from "./merge-gate.mjs";
+
+test("extractReviewedBy pulls whole-line trailers, normalizes spacing", () => {
+  const msg = [
+    "feat: do the thing",
+    "",
+    "Reviewed-By:   security-auditor",
+    "Reviewed-By: openai/review-correctness",
+    "Not-A-Trailer: nope",
+    "prose mentioning Reviewed-By: inline should be caught only whole-line",
+  ].join("\n");
+  assert.deepEqual(extractReviewedBy(msg), [
+    "Reviewed-By: security-auditor",
+    "Reviewed-By: openai/review-correctness",
+  ]);
+});
+
+test("extractReviewedBy handles CRLF and empty input", () => {
+  assert.deepEqual(extractReviewedBy("a\r\nReviewed-By: bug-finder\r\n"), ["Reviewed-By: bug-finder"]);
+  assert.deepEqual(extractReviewedBy(""), []);
+  assert.deepEqual(extractReviewedBy(null), []);
+});
+
+test("stripReviewedBy removes only whole-line trailers", () => {
+  const out = stripReviewedBy("body\nReviewed-By: code-reviewer\nmore");
+  assert.equal(out, "body\nmore");
+});
+
+test("verifyTrailers ok only when every required trailer present", () => {
+  const commits = ["feat: x\n\nReviewed-By: security-auditor\nReviewed-By: bug-finder"];
+  const ok = verifyTrailers({
+    commitMessages: commits,
+    required: ["Reviewed-By: security-auditor", "Reviewed-By: bug-finder"],
+  });
+  assert.equal(ok.ok, true);
+  assert.deepEqual(ok.missing, []);
+
+  const bad = verifyTrailers({
+    commitMessages: commits,
+    required: ["Reviewed-By: security-auditor", "Reviewed-By: code-reviewer"],
+  });
+  assert.equal(bad.ok, false);
+  assert.deepEqual(bad.missing, ["Reviewed-By: code-reviewer"]);
+});
+
+test("verifyTrailers with no requirements passes vacuously", () => {
+  assert.equal(verifyTrailers({ commitMessages: [], required: [] }).ok, true);
+});
+
+test("checksSatisfied: all green passes", () => {
+  const r = checksSatisfied({
+    checkRuns: [
+      { name: "ci / checks", conclusion: "success" },
+      { name: "ci / secret-scan", conclusion: "success" },
+    ],
+    required: ["ci / checks", "ci / secret-scan"],
+  });
+  assert.equal(r.ok, true);
+});
+
+test("checksSatisfied: missing required check is not satisfied", () => {
+  const r = checksSatisfied({
+    checkRuns: [{ name: "ci / checks", conclusion: "success" }],
+    required: ["ci / checks", "ci / secret-scan"],
+  });
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.missing, ["ci / secret-scan"]);
+});
+
+test("checksSatisfied: ambiguous conclusion (neutral/null/failure) never passes", () => {
+  for (const c of ["failure", "neutral", "cancelled", "timed_out", null]) {
+    const r = checksSatisfied({
+      checkRuns: [{ name: "ci / checks", conclusion: c }],
+      required: ["ci / checks"],
+    });
+    assert.equal(r.ok, false, `conclusion ${c} must not satisfy`);
+  }
+});
+
+test("checksSatisfied: one failing run among successes fails the name", () => {
+  const r = checksSatisfied({
+    checkRuns: [
+      { name: "ci / checks", conclusion: "success" },
+      { name: "ci / checks", conclusion: "failure" },
+    ],
+    required: ["ci / checks"],
+  });
+  assert.equal(r.ok, false);
+  assert.equal(r.failed[0].name, "ci / checks");
+});
+
+test("buildSquashBody dedups, sorts and preserves all trailers after prose", () => {
+  const body = buildSquashBody({
+    summary: "Closes #7\n\nImplements the plan.\nReviewed-By: security-auditor",
+    commits: [
+      "feat: a\n\nReviewed-By: security-auditor\nReviewed-By: bug-finder",
+      "fix: b\n\nReviewed-By: code-reviewer",
+    ],
+    extraTrailers: ["Reviewed-By: openai/review-correctness", "  Reviewed-By: google/review-security  "],
+  });
+  const trailerBlock = [
+    "Reviewed-By: bug-finder",
+    "Reviewed-By: code-reviewer",
+    "Reviewed-By: google/review-security",
+    "Reviewed-By: openai/review-correctness",
+    "Reviewed-By: security-auditor",
+  ].join("\n");
+  // prose first, then exactly one blank line, then the deduped sorted trailer block.
+  assert.equal(body, `Closes #7\n\nImplements the plan.\n\n${trailerBlock}\n`);
+});
+
+test("buildSquashBody with no trailers returns just prose", () => {
+  assert.equal(buildSquashBody({ summary: "just a body", commits: [] }), "just a body\n");
+});
+
+test("evaluate: green + all trailers -> ok, squash body carries trailers", () => {
+  const r = evaluate({
+    summary: "Closes #7",
+    commits: ["feat: x\n\nReviewed-By: security-auditor\nReviewed-By: bug-finder\nReviewed-By: code-reviewer"],
+    checkRuns: [{ name: "ci / checks", conclusion: "success" }],
+    requiredTrailers: [
+      "Reviewed-By: security-auditor",
+      "Reviewed-By: bug-finder",
+      "Reviewed-By: code-reviewer",
+    ],
+    requiredChecks: ["ci / checks"],
+  });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.reasons, []);
+  assert.match(r.squashBody, /Reviewed-By: security-auditor/);
+});
+
+test("evaluate: missing trailer AND red check -> blocked with reasons", () => {
+  const r = evaluate({
+    summary: "Closes #7",
+    commits: ["feat: x\n\nReviewed-By: security-auditor"],
+    checkRuns: [{ name: "ci / checks", conclusion: "failure" }],
+    requiredTrailers: ["Reviewed-By: security-auditor", "Reviewed-By: code-reviewer"],
+    requiredChecks: ["ci / checks"],
+  });
+  assert.equal(r.ok, false);
+  assert.equal(r.reasons.length, 2);
+});

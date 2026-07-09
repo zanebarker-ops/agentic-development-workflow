@@ -1,18 +1,138 @@
 #!/usr/bin/env bash
-# Merge gate (design §7): verify required Reviewed-By trailers and binding
-# checks, then build a squash body that PRESERVES all trailers (squash merges
-# otherwise strip them — field lesson).
+# Merge gate (design §7) — orchestrator around the deterministic core in
+# merge-gate.mjs. Gathers the PR's commits, check-runs, required trailers and
+# required checks via `gh`, then asks merge-gate.mjs whether the PR may merge and
+# what squash body preserves every Reviewed-By trailer.
 #
-# PHASE 0 STATUS: interface-complete stub, deliberately disabled. Merging is
-# fully manual until Phase 2, when this script gains:
-#   * trailer verification (fixed-string whole-line match)
-#   * binding check-run verification against the PR head SHA
-#   * squash-body construction that re-appends every Reviewed-By trailer
-#   * execution under the dedicated merge-bot identity (the only identity
-#     with merge rights)
+#   merge-gate.sh --pr N [--execute]
 #
-# Exiting non-zero here is intentional: nothing may call this in Phase 0 and
-# accidentally merge.
+# SAFETY MODEL (build-now / flip-later, Phase 2):
+#   * Default is REPORT-ONLY: it prints/derives what it WOULD do and never
+#     merges. This is what runs while the panel is in shadow.
+#   * --execute performs the real squash merge, but ONLY when policy enforcement
+#     is "binding" (enforcement.mode in policy.yml). While enforcement is shadow
+#     or unset, --execute degrades to report-only and says so loudly — an
+#     unverified flip must never silently merge (cf. budget-gate.sh).
+#   * The actual merge is meant to run under the dedicated merge-bot identity
+#     (the only identity with merge rights, §13.5) — provisioned at the flip.
+#
+# Exit: 0 = would-merge / merged / report ok; 30 = gate blocks; 1 = usage/setup.
 set -euo pipefail
-echo "merge-gate: not enabled until Phase 2 — merging is manual in Phase 0/1." >&2
-exit 2
+
+PR="" EXECUTE=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --pr)      PR="$2"; shift 2 ;;
+    --execute) EXECUTE=1; shift ;;
+    *) echo "merge-gate.sh: unknown arg $1" >&2; exit 1 ;;
+  esac
+done
+[ -n "$PR" ] || { echo "usage: merge-gate.sh --pr N [--execute]" >&2; exit 1; }
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+: "${GH_REPO:=$(gh repo view --json nameWithOwner --jq .nameWithOwner)}"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+pget() { node "$SCRIPT_DIR/policy-get.mjs" "$1" 2>/dev/null; }
+
+# Enforcement mode: "binding" arms real merges; anything else (incl. missing) is
+# report-only. The Phase 2 flip is an edit to this one policy field.
+ENFORCE="$(pget enforcement.mode || true)"
+[ -n "$ENFORCE" ] || ENFORCE="shadow"
+
+# ---- Gather PR facts as data (never interpolated into a shell string) --------
+gh pr view "$PR" \
+  --json number,title,body,headRefName,headRefOid,state,isDraft,commits \
+  > "$WORK/pr.json"
+SHA="$(jq -r '.headRefOid' "$WORK/pr.json")"
+
+# Check-runs for the head SHA. Ambiguous/missing handled by merge-gate.mjs.
+gh api "repos/$GH_REPO/commits/$SHA/check-runs" --paginate \
+  --jq '.check_runs[] | {name: .name, conclusion: .conclusion}' \
+  | jq -s '.' > "$WORK/checks.json" || echo '[]' > "$WORK/checks.json"
+
+# Required checks: branch protection is the source of truth. If it is
+# unreadable (no admin scope), fall back to $REQUIRED_CHECKS or empty and warn —
+# never silently treat "couldn't check" as "all green".
+REQ_CHECKS_JSON="$(gh api "repos/$GH_REPO/branches/main/protection/required_status_checks" \
+  --jq '([.contexts[]?] + [.checks[]?.context]) | unique' 2>/dev/null || true)"
+if [ -z "$REQ_CHECKS_JSON" ] || [ "$REQ_CHECKS_JSON" = "null" ]; then
+  if [ -n "${REQUIRED_CHECKS:-}" ]; then
+    REQ_CHECKS_JSON="$(jq -R 'split(",")' <<<"$REQUIRED_CHECKS")"
+  else
+    echo "merge-gate: NOTICE — branch protection required-checks unreadable and REQUIRED_CHECKS unset; check verification is vacuous this run." >&2
+    REQ_CHECKS_JSON='[]'
+  fi
+fi
+
+# Required trailers (design §7): the worker's internal specialists whose approvals
+# become required Reviewed-By trailers from Phase 2, plus one panel trailer per
+# review seat currently in "binding" mode (none while in shadow). test-writer is
+# advisory, not required.
+REQ_TRAILERS_JSON='["Reviewed-By: security-auditor","Reviewed-By: bug-finder","Reviewed-By: code-reviewer"]'
+for seat in review-correctness review-security; do
+  mode="$(pget "seats.${seat}.mode" || true)"
+  if [ "$mode" = "binding" ]; then
+    vendor="$(pget "seats.${seat}.vendors.0" || echo '?')"
+    REQ_TRAILERS_JSON="$(jq --arg t "Reviewed-By: ${vendor}/${seat}" '. + [$t]' <<<"$REQ_TRAILERS_JSON")"
+  fi
+done
+
+# ---- Assemble the gathered.json the pure core reads -------------------------
+jq -n \
+  --slurpfile pr "$WORK/pr.json" \
+  --slurpfile checks "$WORK/checks.json" \
+  --argjson reqChecks "$REQ_CHECKS_JSON" \
+  --argjson reqTrailers "$REQ_TRAILERS_JSON" \
+  '{
+     summary: ($pr[0].body // ""),
+     commits: [ $pr[0].commits[] | (.messageHeadline + "\n\n" + (.messageBody // "")) ],
+     checkRuns: $checks[0],
+     requiredTrailers: $reqTrailers,
+     requiredChecks: $reqChecks,
+     extraTrailers: []
+   }' > "$WORK/gathered.json"
+
+# ---- Decide whether we may actually merge -----------------------------------
+DRY=1
+if [ "$EXECUTE" = "1" ] && [ "$ENFORCE" = "binding" ]; then
+  DRY=0
+elif [ "$EXECUTE" = "1" ]; then
+  echo "merge-gate: --execute requested but enforcement.mode=${ENFORCE} (not binding) — staying report-only. Flip policy to arm real merges." >&2
+fi
+
+REPORT_FLAG=()
+[ "$DRY" = "1" ] && REPORT_FLAG=(--report)
+
+set +e
+node "$SCRIPT_DIR/merge-gate.mjs" \
+  --input "$WORK/gathered.json" \
+  --out "$WORK/result.json" \
+  --squash-body-out "$WORK/squash-body.txt" \
+  "${REPORT_FLAG[@]}"
+GATE_RC=$?
+set -e
+
+# Surface the machine-readable result for a caller (the a6 workflow posts it).
+if [ -n "${MERGE_GATE_OUT:-}" ]; then cp "$WORK/result.json" "$MERGE_GATE_OUT"; fi
+if [ -n "${MERGE_GATE_BODY_OUT:-}" ]; then cp "$WORK/squash-body.txt" "$MERGE_GATE_BODY_OUT"; fi
+
+if [ "$DRY" = "1" ]; then
+  exit 0
+fi
+
+# Real merge path (enforcement=binding, --execute). Refuse anything unsafe.
+if [ "$GATE_RC" != "0" ]; then
+  echo "merge-gate: gate blocked (rc=$GATE_RC) — not merging." >&2
+  exit "$GATE_RC"
+fi
+STATE="$(jq -r '.state' "$WORK/pr.json")"
+DRAFT="$(jq -r '.isDraft' "$WORK/pr.json")"
+if [ "$STATE" != "OPEN" ] || [ "$DRAFT" = "true" ]; then
+  echo "merge-gate: PR #$PR is not an open non-draft PR (state=$STATE draft=$DRAFT) — not merging." >&2
+  exit 1
+fi
+TITLE="$(jq -r '.title' "$WORK/pr.json")"
+gh pr merge "$PR" --squash --subject "${TITLE} (#${PR})" --body-file "$WORK/squash-body.txt"
+echo "merge-gate: merged PR #$PR (squash, trailers preserved)."

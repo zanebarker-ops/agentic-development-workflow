@@ -134,6 +134,21 @@ jobs:
           } > /tmp/panel/comment.md
           gh pr comment "$PR" --body-file /tmp/panel/comment.md
 
+      - name: Dispatch autofix on a binding REDO (armed only at the flip)
+        if: steps.agg.outputs.decision == 'REDO'
+        run: |
+          # In shadow this never fires (stub seats APPROVE, and the mode check
+          # below is a second gate). Once enforcement.mode=binding, a REDO hands
+          # the PR to the round-capped autofix loop, passing the P1 count so its
+          # round-state stays deterministic (no comment parsing).
+          MODE=$(node .agents/scripts/policy-get.mjs enforcement.mode 2>/dev/null || echo shadow)
+          if [ "$MODE" = "binding" ]; then
+            P1=$(jq -r '.p1_count // 0' /tmp/panel/result.json)
+            gh workflow run a5-autofix.yml --ref main -f pr="$PR" -f p1_count="$P1" -f reason=redo || true
+          else
+            echo "a4-panel: enforcement.mode=${MODE} — REDO is advisory; not dispatching autofix."
+          fi
+
       - name: Escalate on infrastructure failure (never silent, §13)
         if: failure()
         run: |

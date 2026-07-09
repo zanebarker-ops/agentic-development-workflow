@@ -1,0 +1,105 @@
+# MERGE GATE (design §7, §12 Phase 2). Verifies the required Reviewed-By
+# trailers and the binding checks against the PR head SHA, then — when armed —
+# squash-merges with a body that PRESERVES every trailer (field lesson: squash
+# strips them).
+#
+# BUILD-NOW / FLIP-LATER: this runs in BOTH modes, but only REPORTS in shadow.
+#   * shadow  : posts a "WOULD MERGE / WOULD BLOCK" report comment; never merges.
+#   * binding : additionally performs the squash merge when the gate passes,
+#               under the merge-bot identity (MERGE_BOT_TOKEN — the only identity
+#               with merge rights, §13.5; falls back to GITHUB_TOKEN which lacks
+#               merge rights on protected main, so the flip MUST provision it).
+# The report is a useful dormant artifact: every PR shows exactly what the gate
+# will require once flipped. Enforcement is read from policy (enforcement.mode).
+#
+# Trigger: manual, or dispatched by a5-autofix on SHIP (GITHUB_TOKEN cannot chain
+# events). Hardening (§13): PR facts reach the shell only as data via gh/jq;
+# minimal permissions; no token printed.
+name: a6-merge-gate
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "PR number to run the merge gate on"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: a6-merge-gate-${{ github.event.inputs.pr }}
+  cancel-in-progress: true
+
+jobs:
+  merge-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PR: ${{ github.event.inputs.pr }}
+      # Merge-bot identity if provisioned (flip prerequisite), else GITHUB_TOKEN
+      # which cannot merge protected main — so a mis-flip fails loudly, not silently.
+      GH_TOKEN: ${{ secrets.MERGE_BOT_TOKEN || secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      REPO_OWNER: ${{ github.repository_owner }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+
+      - name: Read enforcement mode
+        id: mode
+        run: echo "mode=$(node .agents/scripts/policy-get.mjs enforcement.mode 2>/dev/null || echo shadow)" >> "$GITHUB_OUTPUT"
+
+      - name: Run the merge gate
+        id: gate
+        env:
+          MODE: ${{ steps.mode.outputs.mode }}
+        run: |
+          # binding arms the real merge inside merge-gate.sh (which itself
+          # re-checks enforcement.mode and degrades to report-only otherwise).
+          EXEC=()
+          [ "$MODE" = "binding" ] && EXEC=(--execute)
+          set +e
+          MERGE_GATE_OUT=/tmp/mg-result.json \
+          bash .agents/scripts/merge-gate.sh --pr "$PR" "${EXEC[@]}" > /tmp/mg-report.txt 2>&1
+          echo "rc=$?" >> "$GITHUB_OUTPUT"
+          set -e
+          cat /tmp/mg-report.txt
+
+      - name: Post the merge-gate report
+        env:
+          MODE: ${{ steps.mode.outputs.mode }}
+        run: |
+          if [ "$MODE" = "binding" ]; then
+            BANNER="## 🔀 Merge gate — **BINDING**"
+            NOTE="_Enforcement is binding: a passing gate squash-merges under the merge-bot identity._"
+          else
+            BANNER="## 🔀 Merge gate — **SHADOW (report-only; does not merge)**"
+            NOTE="_Advisory: shows exactly what the gate will require once \`enforcement.mode\` flips to binding (design §7, §12). No merge performed._"
+          fi
+          {
+            echo "$BANNER"
+            echo
+            echo "$NOTE"
+            echo
+            echo '```'
+            cat /tmp/mg-report.txt
+            echo '```'
+            echo
+            echo "_[Workflow run](${RUN_URL})._"
+          } > /tmp/mg-comment.md
+          gh pr comment "$PR" --body-file /tmp/mg-comment.md
+
+      - name: Escalate on infrastructure failure (never silent, §13)
+        if: failure()
+        run: |
+          printf '@%s 🛑 The merge-gate workflow **errored** (infrastructure, not a gate verdict).\n\nRun: %s\n' \
+            "$REPO_OWNER" "$RUN_URL" > /tmp/mg-err.md
+          gh pr comment "$PR" --body-file /tmp/mg-err.md || true

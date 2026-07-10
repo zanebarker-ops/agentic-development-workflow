@@ -12,6 +12,20 @@
 version: 1
 owner: zanebarker-ops                # mentioned on every agent:blocked escalation
 
+# ----------------------------------------------------------------------------
+# Enforcement — the single Phase 2 flip point (design §9 shadow->binding).
+#   shadow  : panels advisory, a5 autofix loop INERT, a6 merge-gate REPORT-ONLY.
+#             Nothing auto-fixes and nothing auto-merges. (default)
+#   binding : a5 spends round-capped fix sessions on REDO verdicts and a6 may
+#             squash-merge under the merge-bot identity.
+# Flipping to binding is only meaningful with REAL vendor keys AND after
+# calibrating 5-10 shadow PRs; it also requires making the binding checks
+# required in branch protection and provisioning the merge-bot identity.
+# Read by merge-gate.sh, a5-autofix.yml, a6-merge-gate.yml — never hardcoded.
+# ----------------------------------------------------------------------------
+enforcement:
+  mode: shadow
+
 # Autonomy: gate = block until human approves; notify = proceed + inform; off = silent
 checkpoints:
   plan_approval:       gate          # default: human approves every plan

@@ -133,8 +133,19 @@ jobs:
             exit 1
           fi
           if ! git diff --cached --quiet; then
+            # Chain of custody (design §7): the worker's internal specialists that
+            # APPROVED are recorded in .agents/out/reviewed-by.txt; append each as
+            # a Reviewed-By trailer so the merge gate can verify them (required
+            # once enforcement flips to binding). Absent file => no trailers.
+            TRAILERS=()
+            if [ -f .agents/out/reviewed-by.txt ]; then
+              while IFS= read -r seat; do
+                [ -n "$seat" ] && TRAILERS+=(-m "Reviewed-By: $seat")
+              done < .agents/out/reviewed-by.txt
+            fi
             git commit -m "feat: implement #${ISSUE_NUMBER} per approved plan" \
-                       -m "Plan: plans/issue-${ISSUE_NUMBER}.md (see issue #${ISSUE_NUMBER})"
+                       -m "Plan: plans/issue-${ISSUE_NUMBER}.md (see issue #${ISSUE_NUMBER})" \
+                       "${TRAILERS[@]}"
           fi
           git push -u origin "$BRANCH"
 

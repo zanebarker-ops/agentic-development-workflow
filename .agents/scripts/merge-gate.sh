@@ -47,10 +47,13 @@ gh pr view "$PR" \
   > "$WORK/pr.json"
 SHA="$(jq -r '.headRefOid' "$WORK/pr.json")"
 
-# Check-runs for the head SHA. Ambiguous/missing handled by merge-gate.mjs.
+# Check-runs for the head SHA (needs `checks: read`). Ambiguous/missing handled
+# by merge-gate.mjs. A failed gather (perms/403) must yield a valid empty array,
+# never leak an error into the report or emit non-array JSON.
 gh api "repos/$GH_REPO/commits/$SHA/check-runs" --paginate \
-  --jq '.check_runs[] | {name: .name, conclusion: .conclusion}' \
-  | jq -s '.' > "$WORK/checks.json" || echo '[]' > "$WORK/checks.json"
+  --jq '.check_runs[] | {name: .name, conclusion: .conclusion}' 2>/dev/null \
+  | jq -s '.' > "$WORK/checks.json" 2>/dev/null || true
+jq -e 'type == "array"' "$WORK/checks.json" >/dev/null 2>&1 || echo '[]' > "$WORK/checks.json"
 
 # Required checks: branch protection is the source of truth. If it is
 # unreadable (no admin scope), fall back to $REQUIRED_CHECKS or empty and warn —
@@ -78,6 +81,12 @@ for seat in review-correctness review-security; do
     REQ_TRAILERS_JSON="$(jq --arg t "Reviewed-By: ${vendor}/${seat}" '. + [$t]' <<<"$REQ_TRAILERS_JSON")"
   fi
 done
+
+# Final guard: --argjson demands valid JSON. If any derivation produced a
+# non-array (empty string, "null", an error), fall back to an empty array so the
+# gate reports rather than crashes.
+jq -e 'type == "array"' <<<"$REQ_CHECKS_JSON"   >/dev/null 2>&1 || REQ_CHECKS_JSON='[]'
+jq -e 'type == "array"' <<<"$REQ_TRAILERS_JSON" >/dev/null 2>&1 || REQ_TRAILERS_JSON='[]'
 
 # ---- Assemble the gathered.json the pure core reads -------------------------
 jq -n \

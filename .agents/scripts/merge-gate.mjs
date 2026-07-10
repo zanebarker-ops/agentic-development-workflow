@@ -29,6 +29,10 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
+// Coerce to an array — a gather step that fails (e.g. a 403 reading the Checks
+// API) can hand us null/undefined; the gate must degrade, never crash.
+const asArray = (x) => (Array.isArray(x) ? x : []);
+
 const TRAILER_KEY = "Reviewed-By";
 // Whole-line trailer: "Reviewed-By: <value>" with the value trimmed. Fixed-string
 // key match (design §7 "fixed-string whole-line match").
@@ -52,9 +56,9 @@ export function stripReviewedBy(text) {
 
 // Every REQUIRED trailer must appear (as a whole-line fixed-string match) in at
 // least one commit message. Missing => the gate blocks (design §7).
-export function verifyTrailers({ commitMessages = [], required = [] }) {
-  const present = new Set(commitMessages.flatMap(extractReviewedBy));
-  const missing = required.filter((r) => !present.has(r));
+export function verifyTrailers({ commitMessages, required } = {}) {
+  const present = new Set(asArray(commitMessages).flatMap(extractReviewedBy));
+  const missing = asArray(required).filter((r) => !present.has(r));
   return { ok: missing.length === 0, missing, present: [...present].sort() };
 }
 
@@ -62,15 +66,15 @@ export function verifyTrailers({ commitMessages = [], required = [] }) {
 // run for that name concluded "success". Anything else (missing, failure,
 // neutral, cancelled, timed_out, still pending => null) is NOT satisfied:
 // ambiguous output must never count as passed (design §7, §6 FAILED rule).
-export function checksSatisfied({ checkRuns = [], required = [] }) {
+export function checksSatisfied({ checkRuns, required } = {}) {
   const runsByName = new Map();
-  for (const c of checkRuns) {
+  for (const c of asArray(checkRuns)) {
     if (!runsByName.has(c.name)) runsByName.set(c.name, []);
     runsByName.get(c.name).push(c.conclusion ?? null);
   }
   const missing = [];
   const failed = [];
-  for (const name of required) {
+  for (const name of asArray(required)) {
     const concls = runsByName.get(name);
     if (!concls || concls.length === 0) {
       missing.push(name);
@@ -85,11 +89,11 @@ export function checksSatisfied({ checkRuns = [], required = [] }) {
 // already on the branch commits plus merge-time additions (panel verdicts add
 // `Reviewed-By: <vendor>/<seat>`, §7). Deduped, stably sorted, in one trailer
 // block after the prose — so the next gate run still sees them (field lesson).
-export function buildSquashBody({ summary = "", commits = [], extraTrailers = [] }) {
+export function buildSquashBody({ summary = "", commits, extraTrailers } = {}) {
   const harvested = [
     ...extractReviewedBy(summary),
-    ...commits.flatMap(extractReviewedBy),
-    ...extraTrailers.map((t) => String(t).trim()).filter(Boolean),
+    ...asArray(commits).flatMap(extractReviewedBy),
+    ...asArray(extraTrailers).map((t) => String(t).trim()).filter(Boolean),
   ];
   const trailers = [...new Set(harvested)].sort();
 
@@ -108,7 +112,7 @@ export function evaluate({
   requiredTrailers = [],
   requiredChecks = [],
   extraTrailers = [],
-}) {
+} = {}) {
   const trailers = verifyTrailers({ commitMessages: commits, required: requiredTrailers });
   const checks = checksSatisfied({ checkRuns, required: requiredChecks });
   const squashBody = buildSquashBody({ summary, commits, extraTrailers });

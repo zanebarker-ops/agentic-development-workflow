@@ -139,6 +139,31 @@ test("evaluate: green + all trailers -> ok, squash body carries trailers", () =>
   assert.match(r.squashBody, /Reviewed-By: security-auditor/);
 });
 
+test("evaluate degrades (never throws) when a gather returns null/undefined", () => {
+  // Regression: a failed Checks-API gather (e.g. 403) handed null; the gate must
+  // report BLOCK, not crash.
+  const r = evaluate({
+    summary: "b",
+    commits: null,
+    checkRuns: null,
+    requiredTrailers: ["Reviewed-By: security-auditor"],
+    requiredChecks: null,
+  });
+  assert.equal(r.ok, false);
+  assert.match(r.reasons.join(" "), /missing required trailer/);
+  assert.equal(evaluate().ok, true); // no requirements at all -> vacuously ok
+});
+
+test("pure helpers coerce non-array inputs instead of throwing", () => {
+  assert.deepEqual(checksSatisfied({ checkRuns: null, required: null }), {
+    ok: true,
+    missing: [],
+    failed: [],
+  });
+  assert.equal(verifyTrailers({ commitMessages: undefined, required: null }).ok, true);
+  assert.equal(buildSquashBody({ summary: "x", commits: null, extraTrailers: null }), "x\n");
+});
+
 test("evaluate: missing trailer AND red check -> blocked with reasons", () => {
   const r = evaluate({
     summary: "Closes #7",

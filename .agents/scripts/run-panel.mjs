@@ -57,9 +57,26 @@ export function selectAdapter(vendors, availableKeys, stub) {
   return null;
 }
 
+// Resolve the concrete model id for the vendor a seat actually resolved to. A
+// seat's policy `model` belongs to its PRIMARY vendor (vendors[0]); on a
+// substitution to a fallback vendor, use that vendor's default model so the
+// adapter runs a real model of THAT vendor instead of 404-ing on a foreign id
+// (design §5 substitution, §6 adapters own model ids). Returns null when no
+// model is available for the vendor — the seat then SKIPs cleanly, never sends a
+// mismatched model.
+export function resolveModel(vendor, isPrimary, seatModel, vendorModels = {}) {
+  if (isPrimary && seatModel) return seatModel;
+  return vendorModels?.[vendor] ?? null;
+}
+
+function readPolicy() {
+  return parseYaml(readFileSync(join(repoRoot, ".agents", "policy.yml"), "utf8"));
+}
 function readPolicySeats() {
-  const policy = parseYaml(readFileSync(join(repoRoot, ".agents", "policy.yml"), "utf8"));
-  return policy.seats ?? {};
+  return readPolicy().seats ?? {};
+}
+function readVendorModels() {
+  return readPolicy().vendor_models ?? {};
 }
 
 function parseArgs(argv) {
@@ -82,6 +99,7 @@ function main(argv) {
   mkdirSync(args.outDir, { recursive: true });
 
   const seatsCfg = readPolicySeats();
+  const vendorModels = readVendorModels();
   const stub = /^(1|true)$/i.test(process.env.PANEL_STUB ?? "");
   const availableKeys = Object.values(VENDOR_ADAPTERS)
     .map((s) => s.keyEnv)
@@ -110,14 +128,29 @@ function main(argv) {
     const seatPromptPath = join(repoRoot, ".agents", "seats", `${seat}.md`);
     if (!existsSync(seatPromptPath)) { console.error(`run-panel: ${seat} SKIPPED (no seat prompt)`); summary.push(`${seat}: SKIPPED (no prompt)`); continue; }
 
+    // Resolve the model for the vendor we actually landed on. On a substitution
+    // (fallback vendor), use that vendor's default model — never the primary's.
+    const primaryVendor = (cfg.vendors ?? [])[0];
+    const substituted = choice.mode === "real" && choice.vendor !== primaryVendor;
+    let model = null;
+    if (choice.mode === "real") {
+      model = resolveModel(choice.vendor, !substituted, cfg.model ?? null, vendorModels);
+      if (!model) {
+        console.error(`run-panel: ${seat} SKIPPED (no model for vendor ${choice.vendor}; set vendor_models.${choice.vendor} in policy.yml)`);
+        summary.push(`${seat}: SKIPPED (no model for ${choice.vendor})`);
+        continue;
+      }
+    }
+
     const input = JSON.stringify({
       seat,
       seat_prompt: readFileSync(seatPromptPath, "utf8"),
       plan, diff, context,
     });
 
-    const env = { ...process.env, ADAPTER_MODEL: cfg.model ?? "" };
+    const env = { ...process.env };
     if (choice.mode === "stub") { env.STUB_VENDOR = choice.vendor; delete env.ADAPTER_MODEL; }
+    else { env.ADAPTER_MODEL = model; }
 
     const adapterPath = join(repoRoot, ".agents", "adapters", choice.adapter);
     const res = spawnSync("bash", [adapterPath], { input, env, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
@@ -135,7 +168,10 @@ function main(argv) {
       continue;
     }
     writeFileSync(join(args.outDir, `${seat}.json`), JSON.stringify(verdict, null, 2) + "\n");
-    summary.push(`${seat}: ${choice.mode.toUpperCase()} via ${choice.vendor} -> ${verdict.verdict}`);
+    // Loud degradation (§5): a substitution is always visible in the log.
+    const via = substituted ? `${choice.vendor} [substituted from ${primaryVendor}]` : choice.vendor;
+    const modelNote = choice.mode === "real" ? ` (${model})` : "";
+    summary.push(`${seat}: ${choice.mode.toUpperCase()} via ${via}${modelNote} -> ${verdict.verdict}`);
   }
 
   console.log(summary.join("\n"));

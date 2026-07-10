@@ -10,10 +10,14 @@ The small TypeScript library in `src/` is the **demo target** — the codebase
 the agents plan against and modify. The pipeline itself lives in `.agents/`,
 `.claude/`, and `.github/workflows/`.
 
-**Phase status:** Phase 1 (cross-vendor PR panel in **shadow**) — Phase 0 was
-verified live end-to-end on issue #1 (2026-07-08); the panel now posts an
-advisory verdict on every agent PR, running keyless via a deterministic stub
-until vendor keys are added. See [§ Roadmap](#roadmap).
+**Phase status:** Phase 2 **built dormant** on top of the Phase 1 shadow panel.
+Phase 0 was verified live end-to-end on issue #1 (2026-07-08); the panel posts an
+advisory verdict on every agent PR (keyless via a deterministic stub). The Phase 2
+autofix loop and merge gate now exist but are **inert behind
+`enforcement.mode: shadow`** — nothing auto-fixes or auto-merges. Flipping to
+binding is a config change plus vendor keys and calibration; see
+[ADR-003](docs/adr/ADR-003-phase-2-binding-ready-dormant.md) for the flip
+checklist, and [§ Roadmap](#roadmap).
 
 ## How work flows (Phase 0–1)
 
@@ -34,7 +38,11 @@ until vendor keys are added. See [§ Roadmap](#roadmap).
    table on the PR — non-blocking, no labels move. With no vendor key it runs
    via a deterministic **stub**; a real `OPENAI_API_KEY`/`GEMINI_API_KEY` turns
    it into a genuine review with no code change.
-6. You review and merge the PR manually (binding panel + merge gate in Phase 2).
+6. `a6-merge-gate.yml` (Phase 2, **report-only in shadow**) posts a
+   `WOULD MERGE / WOULD BLOCK` comment showing the trailer/check status the gate
+   will require once flipped. You review and **merge the PR manually** — the
+   binding panel, the round-capped autofix loop (`a5-autofix.yml`), and the real
+   merge gate stay dormant until `enforcement.mode` flips to `binding`.
 
 Every failure, ambiguity, or exhausted cap lands on **`agent:blocked`** with a
 mention to the owner — never silence.
@@ -81,6 +89,7 @@ merges are gated**; everything else notifies.
 | `OPENAI_API_KEY` | Phase 1 (optional in shadow) | correctness review seat |
 | `GEMINI_API_KEY` | Phase 1 (optional in shadow) | security review seat |
 | `XAI_API_KEY` | optional | advisory quality seat |
+| `MERGE_BOT_TOKEN` | Phase 2 **flip** only | merge-gate identity (`a6`) — the only identity with merge rights (§13.5); unset in shadow |
 
 Set them under **Settings → Secrets and variables → Actions**. No secret is
 ever committed; gitleaks scans every push (`ci.yml`). In Phase 1 the PR panel
@@ -112,7 +121,9 @@ back to a deterministic stub. Add a real key (and set `PANEL_STUB: "0"` in
                     scripts/ (aggregation, caps, gates — deterministic)
 .claude/            worker session config: CLAUDE.md, internal specialist
                     commands, defense-in-depth hooks
-.github/workflows/  a1-plan · a3-execute · a4-pr-panel · ci · setup-labels
+.github/workflows/  a1-plan · a3-execute · a4-pr-panel · a5-autofix ·
+                    a6-merge-gate · ci · setup-labels
+                    (a5/a6 are Phase 2, dormant until enforcement.mode=binding)
 plans/              committed plan docs per issue
 docs/               design spec + ADRs
 src/, test/         the TypeScript demo target (eslint · tsc --strict · vitest)
@@ -139,8 +150,8 @@ Verification commands: `npm run lint` · `npm run typecheck` · `npm test`
 | Phase | Contents | Status |
 |---|---|---|
 | 0 | Skeleton, planner + worker (Anthropic), CI, labels, human reviews everything | done ✓ |
-| 1 | Cross-vendor PR panel (OpenAI + Gemini) in **shadow**, aggregation + round caps live | **current** (runs stubbed; add `OPENAI_API_KEY`/`GEMINI_API_KEY` for real reviews) |
-| 2 | Binding review seats, autofix loop, merge-gate bot with trailer preservation | — |
+| 1 | Cross-vendor PR panel (OpenAI + Gemini) in **shadow**, aggregation + round caps live | done ✓ (runs stubbed; add `OPENAI_API_KEY`/`GEMINI_API_KEY` for real reviews) |
+| 2 | Binding review seats, autofix loop, merge-gate bot with trailer preservation | **built dormant** — all plumbing exists behind `enforcement.mode: shadow`; flip is config + keys + calibration ([ADR-003](docs/adr/ADR-003-phase-2-binding-ready-dormant.md)) |
 | 3 | Triage, post-merge verifier, cost ledger + verified pricing, janitor cron | — |
 | 4 | Fleet features: concurrent issues, nightly batches, portfolio report | optional |
 

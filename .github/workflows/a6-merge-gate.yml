@@ -27,6 +27,7 @@ on:
 
 permissions:
   contents: read
+  checks: read # read the PR head's check-runs to verify binding checks are green
   pull-requests: write
 
 concurrency:

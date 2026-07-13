@@ -5,8 +5,11 @@
 name: ci
 
 on:
+  # No push:[main] — PR already checks code before it reaches main; a post-merge
+  # re-run just burns GitHub-hosted minutes. agent/** push + workflow_dispatch are
+  # kept: they're how a3-execute gets CI onto agent branches (see ADR-001).
   push:
-    branches: [main, "agent/**"]
+    branches: ["agent/**"]
   pull_request:
     branches: [main]
   workflow_dispatch: {}

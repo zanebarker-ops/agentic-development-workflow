@@ -116,7 +116,14 @@ jobs:
       - run: npm ci --ignore-scripts
 
       - name: Budget gate (pre-spend, design §9)
-        run: bash .agents/scripts/budget-gate.sh --issue "${{ steps.branch.outputs.issue }}" --seat worker
+        env:
+          ISSUE: ${{ steps.branch.outputs.issue }}
+        run: |
+          # P2-3: a non-pipeline PR (or an edited body) has no `Closes #N`, so
+          # ISSUE is empty. Never pass --issue "" (usage error -> false
+          # agent:blocked); fall back to the "unknown" sentinel so the gate
+          # enforces the monthly cap only.
+          bash .agents/scripts/budget-gate.sh --issue "${ISSUE:-unknown}" --seat worker
 
       - name: Round-cap decision (deterministic, design §5)
         id: cap

@@ -40,6 +40,13 @@ jobs:
     timeout-minutes: 15
     env:
       PR: ${{ github.event.inputs.pr }}
+      # P1-4: required-check fallback for merge-gate.sh when branch-protection
+      # required-checks are unreadable (a6's GITHUB_TOKEN lacks the admin scope
+      # that API needs). These are the three ci.yml JOB names — KEEP IN SYNC with
+      # ci.yml and with the checks made required in branch protection. Without
+      # this the gate cannot verify CI and, in binding mode, BLOCKS rather than
+      # merging vacuously ("couldn't verify" must not merge, §7).
+      REQUIRED_CHECKS: "checks,workflow-lint,secret-scan"
       # Merge-bot identity if provisioned (flip prerequisite), else GITHUB_TOKEN
       # which cannot merge protected main — so a mis-flip fails loudly, not silently.
       GH_TOKEN: ${{ secrets.MERGE_BOT_TOKEN || secrets.GITHUB_TOKEN }}

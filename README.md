@@ -37,12 +37,24 @@ checklist, and [§ Roadmap](#roadmap).
    in **shadow**: reviewer seats from other vendors post an **advisory** verdict
    table on the PR — non-blocking, no labels move. With no vendor key it runs
    via a deterministic **stub**; a real `OPENAI_API_KEY`/`GEMINI_API_KEY` turns
-   it into a genuine review with no code change.
+   it into a genuine review with no code change. The comment also carries a
+   machine-readable **`<!-- panel-result -->`** block — the decision, P1 count,
+   the reviewed head SHA, and the exact `Reviewed-By: <vendor>/<seat>` trailers
+   the binding seats approved. That block is how a panel approval reaches the
+   merge gate once flipped (panel approvals are merge-time additions, not commit
+   trailers — design §7).
 6. `a6-merge-gate.yml` (Phase 2, **report-only in shadow**) posts a
    `WOULD MERGE / WOULD BLOCK` comment showing the trailer/check status the gate
-   will require once flipped. You review and **merge the PR manually** — the
-   binding panel, the round-capped autofix loop (`a5-autofix.yml`), and the real
-   merge gate stay dormant until `enforcement.mode` flips to `binding`.
+   will require once flipped (including the `Required checks source:` line and,
+   for a draft PR, a note that binding mode would mark it ready first). You
+   review and **merge the PR manually** — the binding panel, the round-capped
+   autofix loop (`a5-autofix.yml`), and the real merge gate stay dormant until
+   `enforcement.mode` flips to `binding`. **Once binding:** a panel **APPROVE**
+   dispatches the merge gate (reading the `<!-- panel-result -->` block, honored
+   only when its head SHA matches the PR's current head); the gate verifies the
+   required trailers and CI checks, then `gh pr ready`s the draft and
+   squash-merges under the merge-bot identity, preserving every trailer. A
+   **REDO** hands the PR to the autofix loop instead.
 
 Every failure, ambiguity, or exhausted cap lands on **`agent:blocked`** with a
 mention to the owner — never silence.

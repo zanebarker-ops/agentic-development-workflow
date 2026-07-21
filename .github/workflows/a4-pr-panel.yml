@@ -64,7 +64,7 @@ jobs:
       - name: Gather PR inputs as data files (§13.2 — never interpolated)
         run: |
           mkdir -p /tmp/panel/out
-          gh pr view "$PR" --json number,title,body,headRefName,baseRefName > /tmp/panel/pr.json
+          gh pr view "$PR" --json number,title,body,headRefName,baseRefName,headRefOid > /tmp/panel/pr.json
           gh pr diff "$PR" > /tmp/panel/diff.txt
           # Context = PR title + body, via jq to a file (data, not instructions).
           {
@@ -132,6 +132,15 @@ jobs:
             echo
             echo "_Add \`OPENAI_API_KEY\` / \`GEMINI_API_KEY\` to replace stub seats with real reviews — no code change. [Workflow run](${RUN_URL})._"
           } > /tmp/panel/comment.md
+          # Embed the machine-readable panel result the merge gate reads (design
+          # §7): the decision, P1 count, the exact Reviewed-By trailers the
+          # binding seats approved, and the reviewed head SHA (so a stale review
+          # cannot carry its approvals onto newer commits — failure default).
+          if [ -f /tmp/panel/result.json ]; then
+            HEAD_SHA=$(jq -r '.headRefOid' /tmp/panel/pr.json)
+            node .agents/scripts/panel-result.mjs render \
+              --result /tmp/panel/result.json --head "$HEAD_SHA" >> /tmp/panel/comment.md
+          fi
           gh pr comment "$PR" --body-file /tmp/panel/comment.md
 
       - name: Dispatch autofix on a binding REDO (armed only at the flip)
@@ -147,6 +156,21 @@ jobs:
             gh workflow run a5-autofix.yml --ref main -f pr="$PR" -f p1_count="$P1" -f reason=redo || true
           else
             echo "a4-panel: enforcement.mode=${MODE} — REDO is advisory; not dispatching autofix."
+          fi
+
+      - name: Dispatch merge gate on a binding APPROVE (armed only at the flip)
+        if: steps.agg.outputs.decision == 'APPROVE'
+        run: |
+          # Mirrors the REDO→a5 dispatch above (P1-2). Previously nothing fired on
+          # APPROVE, so the binding loop stalled the moment the panel approved.
+          # In shadow this stays inert (the mode check is the second gate); once
+          # enforcement.mode=binding, a panel APPROVE hands the PR to the merge
+          # gate. a5's SHIP path remains a secondary entry (clean-rounds rule).
+          MODE=$(node .agents/scripts/policy-get.mjs enforcement.mode 2>/dev/null || echo shadow)
+          if [ "$MODE" = "binding" ]; then
+            gh workflow run a6-merge-gate.yml --ref main -f pr="$PR" || true
+          else
+            echo "a4-panel: enforcement.mode=${MODE} — APPROVE is advisory; not dispatching the merge gate."
           fi
 
       - name: Escalate on infrastructure failure (never silent, §13)

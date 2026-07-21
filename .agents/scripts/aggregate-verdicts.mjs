@@ -115,7 +115,20 @@ export function aggregate({ bindingSeats, workerVendor, verdicts }) {
 
   const p1_count = valid.flatMap((v) => v.findings).filter((f) => f.severity === "P1").length;
 
-  return { decision, rows, auto_apply, p1_count };
+  // Merge-time Reviewed-By trailers (design §7): one per binding, non-worker
+  // seat that APPROVED, naming the ACTUAL vendor that reviewed (which may be a
+  // fallback vendor, not vendors.0). The panel comment carries these to the
+  // merge gate, which requires them; a REDO/FAILED/worker-vendor verdict yields
+  // no trailer, so an unapproved seat correctly blocks (failure default).
+  const approved_trailers = [
+    ...new Set(
+      bindingValid
+        .filter((v) => v.verdict === "APPROVE")
+        .map((v) => `Reviewed-By: ${v.vendor}/${v.seat}`),
+    ),
+  ].sort();
+
+  return { decision, rows, auto_apply, p1_count, approved_trailers };
 }
 
 export function renderMarkdown(result) {

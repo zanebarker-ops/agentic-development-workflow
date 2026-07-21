@@ -176,6 +176,10 @@ jobs:
       - name: Escalate on infrastructure failure (never silent, §13)
         if: failure()
         run: |
+          # /tmp/panel is created by "Gather PR inputs"; a failure BEFORE that
+          # step (checkout, setup-node, npm ci) would make this redirect fail and
+          # post no comment — violating "never silent" (§13). Ensure it exists.
+          mkdir -p /tmp/panel
           printf '@%s 🛑 The cross-vendor panel workflow **errored** (an infrastructure failure, not a review verdict). Shadow panel is advisory, so merge is not blocked — but this run produced no verdicts.\n\nRun: %s\n' \
             "$REPO_OWNER" "$RUN_URL" > /tmp/panel/err.md
           gh pr comment "$PR" --body-file /tmp/panel/err.md || true

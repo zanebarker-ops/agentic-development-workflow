@@ -139,6 +139,15 @@ jobs:
           gh api "repos/$GH_REPO/issues/$PR/comments" \
             --jq '[.[] | select(.body | contains("<!-- autofix-state -->"))] | last | .body // ""' \
             > /tmp/prev-state.txt
+          # Dedup (P2-5): if the head is unchanged since the last recorded round,
+          # the previous round already reviewed this exact diff. Advancing would
+          # only burn a round toward ESCALATE (design §5), so stop here without
+          # spending one. decision=NOOP leaves every downstream step skipped.
+          if [ "$(node .agents/scripts/autofix-state.mjs same-head --head "$HEAD_SHA" --prev-file /tmp/prev-state.txt)" = "true" ]; then
+            echo "a5: head unchanged since last round — not spending a round"
+            echo "decision=NOOP" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           node .agents/scripts/autofix-state.mjs advance \
             --p1 "$P1_COUNT" --head "$HEAD_SHA" --prev-file /tmp/prev-state.txt \
             > /tmp/state-comment.md

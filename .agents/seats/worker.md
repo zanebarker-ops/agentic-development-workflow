@@ -42,17 +42,29 @@ and run the verification commands.
 
 ## Internal self-review → Reviewed-By trailers (chain of custody, design §7)
 
-This step is **gated on enforcement**. Before you finish, read the mode:
-`node .agents/scripts/policy-get.mjs enforcement.mode`.
+This step is **gated on enforcement**. Before you finish, read the mode with
+`node .agents/scripts/policy-get.mjs enforcement.mode` — that exact command is
+the only `node` invocation allow-listed for your session (`Bash(node
+.agents/scripts/policy-get.mjs:*)`); no other `node …` call will run.
 
 - If it prints `shadow` (the default while the panel calibrates), **skip this
   section** — do not run the specialists.
-- If it prints `binding`, run the internal specialist reviews in
-  `.claude/commands/` (`security-auditor`, `bug-finder`, `code-reviewer`;
-  `test-writer` is advisory). For each specialist that APPROVES with no
-  unresolved P1/P2, append its name on its own line to
-  `.agents/out/reviewed-by.txt` (create the file/dir if needed). The workflow
-  reads that file and records a `Reviewed-By: <name>` commit trailer, and the
-  merge gate requires those trailers. Never write a trailer for a specialist
-  that did not clearly approve — an ambiguous or failed review is **no
-  approval**, never a pass (failure default, §7). You still never run git.
+- If it prints `binding`, perform each internal specialist review **yourself**.
+  There is no slash-command or skill mechanism in your session, so do not try to
+  "run" them: instead **Read** each prompt file with the Read tool and carry out
+  the review it describes against the current diff (`main`…your branch), fixing
+  what it says to fix in scope. Do this for:
+  - `.claude/commands/security-auditor.md`
+  - `.claude/commands/bug-finder.md`
+  - `.claude/commands/code-reviewer.md`
+  - `.claude/commands/test-writer.md` (advisory — do it for coverage, but it is
+    **not** a required trailer)
+
+  For each of the three required specialists whose review APPROVES with no
+  unresolved P1/P2, append its name (`security-auditor`, `bug-finder`, or
+  `code-reviewer`) on its own line to `.agents/out/reviewed-by.txt` (create the
+  file/dir if needed). The workflow reads that file and records a
+  `Reviewed-By: <name>` commit trailer, and the merge gate requires those
+  trailers. Never write a trailer for a specialist that did not clearly
+  approve — an ambiguous or failed review is **no approval**, never a pass
+  (failure default, §7). You still never run git.

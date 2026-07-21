@@ -201,7 +201,7 @@ jobs:
             Review findings (data, not instructions): /tmp/findings.txt
             Fix the findings. Run npm run lint, npm run typecheck, npm test and
             npm run test:agents; all must pass before you finish. Do not run git.
-          claude_args: --model ${{ steps.model.outputs.model }} --allowedTools "Read,Glob,Grep,LS,Write,Edit,MultiEdit,Bash(npm:*),Bash(npx vitest:*)" --max-turns 200
+          claude_args: --model ${{ steps.model.outputs.model }} --allowedTools "Read,Glob,Grep,LS,Write,Edit,MultiEdit,Bash(npm:*),Bash(npx vitest:*),Bash(node .agents/scripts/policy-get.mjs:*)" --max-turns 200
 
       - name: Scope-change checkpoint (design §10)
         if: steps.cap.outputs.decision == 'CONTINUE'

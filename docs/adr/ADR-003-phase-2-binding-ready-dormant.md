@@ -60,10 +60,12 @@ and dormant, and defer the flip to a config change the owner makes when ready.
 
 4. **`a6-merge-gate` runs in both modes but only REPORTS in shadow.** It posts a
    `WOULD MERGE / WOULD BLOCK` comment every run — a useful dormant artifact:
-   every PR shows exactly what the gate will require once flipped. It is reached
-   automatically on a binding panel **APPROVE** (`a4 → a6`, the convergence path
-   that was previously missing — the loop used to stall on APPROVE), with a5's
-   SHIP as a secondary entry. The real squash merge happens only when `binding`,
+   every PR shows exactly what the gate will require once flipped. a4 dispatches
+   it automatically on a panel **APPROVE** — in **both** modes, since it is
+   report-only in shadow and harmless (P3-1); once binding, that same dispatch is
+   the convergence path that was previously missing (the loop used to stall on
+   APPROVE), with a5's SHIP as a secondary entry. a4's REDO→a5 dispatch stays
+   binding-gated (it spends rounds). The real squash merge happens only when `binding`,
    under the **merge-bot identity** (`MERGE_BOT_TOKEN` — the only identity with
    merge rights, §13.5), falling back to `GITHUB_TOKEN` which cannot merge
    protected `main`, so a mis-flip fails loudly rather than merging unreviewed.

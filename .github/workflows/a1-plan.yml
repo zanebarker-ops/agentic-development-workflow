@@ -183,10 +183,20 @@ jobs:
           BRANCH="agent/issue-${ISSUE_NUMBER}"
           PLAN="plans/issue-${ISSUE_NUMBER}.md"
           PLAN_URL="${GITHUB_SERVER_URL}/${GH_REPO}/blob/${BRANCH}/${PLAN}"
+          # GitHub caps comment bodies at 65,536 chars (P3-1). Post at most ~60k
+          # of the plan and link the committed file when truncated, so a long
+          # plan can never fail this step. The full plan is always the committed
+          # file on the branch.
+          PLAN_BYTES=$(wc -c < "$PLAN")
           {
             echo "## 📋 Plan for #${ISSUE_NUMBER}"
             echo
-            cat "$PLAN"
+            head -c 60000 "$PLAN"
+            echo
+            if [ "$PLAN_BYTES" -gt 60000 ]; then
+              echo
+              echo "_(truncated — full plan committed at [${PLAN}](${PLAN_URL}))_"
+            fi
             echo
             echo "---"
             echo "_Seat: planner · Vendor: anthropic · Model: ${MODEL} · Committed: [${PLAN}](${PLAN_URL}) · [Workflow run](${RUN_URL})_"

@@ -10,7 +10,9 @@
 # not by prompt instructions. See docs/agentic-workflow-design.md §5, §6, §9.
 # ============================================================================
 version: 1
-owner: zanebarker-ops                # mentioned on every agent:blocked escalation
+owner: zanebarker-ops                # informational only: agent:blocked escalations
+                                     # @-mention github.repository_owner at runtime,
+                                     # not this field (P3-1)
 
 # ----------------------------------------------------------------------------
 # Enforcement — the single Phase 2 flip point (design §9 shadow->binding).
@@ -30,12 +32,19 @@ enforcement:
 checkpoints:
   plan_approval:       gate          # default: human approves every plan
   scope_change:        gate          # plan drift discovered mid-execution re-gates
-  merge_staging:       notify        # no staging branch yet; applies if one is added
+  merge_staging:       notify        # NOT YET ENFORCED (P3-1): no staging branch
+                                     # exists; declarative until one is added (Phase 3)
   merge_production:    gate
-  budget_escalation:   gate          # frontier-tier spend or cap breach
+  budget_escalation:   gate          # frontier-tier spend or cap breach. NOT YET
+                                     # ENFORCED (P3-1): the escalation mechanics are
+                                     # declarative until the Phase 3 cost ledger exists
+                                     # (budget-gate.sh prints its vacuous-pass NOTICE
+                                     # until then).
   round_cap_exhausted: gate          # review loop didn't converge
 
-risk_overrides:                      # labels that force gates regardless of dial
+# NOT YET ENFORCED (P3-1): declarative until Phase 3 wiring reads these; labels
+# that would force gates regardless of the dial.
+risk_overrides:
   "risk:high": { merge_staging: gate }
   "size:L":    { plan_approval: gate }
 

@@ -123,8 +123,11 @@ jobs:
         run: |
           # Diff size vs main → bucket. Round-state lives in a marker-JSON PR
           # comment (autofix-state.mjs); advance it with this round's p1_count.
-          CHANGED=$(git diff --numstat origin/main...HEAD | awk '{a+=$1; r+=$2} END{print a+r+0}')
-          NEWF=$(git diff --name-status origin/main...HEAD | grep -c '^A' || true)
+          # Exclude plans/** (P2-1): every pipeline branch adds plans/issue-N.md,
+          # so counting it forced NEWF>=1 and pinned every PR to the large_diff
+          # bucket — small/medium were unreachable. Mirrors a3's no-change check.
+          CHANGED=$(git diff --numstat origin/main...HEAD -- ':!plans' | awk '{a+=$1; r+=$2} END{print a+r+0}')
+          NEWF=$(git diff --name-status origin/main...HEAD -- ':!plans' | grep -c '^A' || true)
           HEAD_SHA=$(git rev-parse HEAD)
           gh api "repos/$GH_REPO/issues/$PR/comments" \
             --jq '[.[] | select(.body | contains("<!-- autofix-state -->"))] | last | .body // ""' \

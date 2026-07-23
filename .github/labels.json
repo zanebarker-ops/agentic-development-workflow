@@ -11,6 +11,7 @@
   { "name": "pr:fixing", "color": "D93F0B", "description": "Worker addressing review findings (Phase 2+)" },
   { "name": "pr:approved", "color": "0E8A16", "description": "All binding review seats approved (Phase 2+)" },
   { "name": "resolved:inline", "color": "C2E0C6", "description": "Discovery fixed inline in its parent PR — the tracked issue is Closed by that PR (discovery router §5)" },
+  { "name": "merge:blocked", "color": "B60205", "description": "Merge queue held this PR — base conflict needing a manual rebase, or a required gate failed on the head. Never silent (integration plan §1.2)" },
   { "name": "verified", "color": "0E8A16", "description": "Merged and post-merge verification passed (terminal)" },
   { "name": "agent:blocked", "color": "B60205", "description": "Needs the human — failed gate, exhausted cap, or ambiguity. Never silent." },
   { "name": "wontfix", "color": "FFFFFF", "description": "Closed without action (terminal)" },

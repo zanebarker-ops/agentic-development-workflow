@@ -149,9 +149,11 @@ back to a deterministic stub. Add a real key (and set `PANEL_STUB: "0"` in
 .claude/            worker session config: CLAUDE.md, internal specialist
                     commands, defense-in-depth hooks
 .github/workflows/  a0-dispatch · a1-plan · a3-execute · a4-pr-panel ·
-                    a5-autofix · a6-merge-gate · ci · setup-labels
+                    a5-autofix · a6-merge-gate · a7-merge-queue · ci ·
+                    setup-labels
                     (a5/a6 dormant until enforcement.mode=binding;
-                     a0-dispatch report-only until concurrency.mode=binding)
+                     a0-dispatch report-only until concurrency.mode=binding;
+                     a7-merge-queue report-only until merge_queue.mode=binding)
 plans/              committed plan docs per issue
 docs/               design spec + ADRs
 src/, test/         the TypeScript demo target (eslint · tsc --strict · vitest)
@@ -181,7 +183,7 @@ Verification commands: `npm run lint` · `npm run typecheck` · `npm test`
 | 1 | Cross-vendor PR panel (OpenAI + Gemini) in **shadow**, aggregation + round caps live | done ✓ (runs stubbed; add `OPENAI_API_KEY`/`GEMINI_API_KEY` for real reviews) |
 | 2 | Binding review seats, autofix loop, merge-gate bot with trailer preservation | **built dormant** — all plumbing exists behind `enforcement.mode: shadow`; flip is config + keys + calibration ([ADR-003](docs/adr/ADR-003-phase-2-binding-ready-dormant.md)) |
 | 3 | Triage, post-merge verifier, cost ledger + verified pricing, janitor cron | — |
-| 4 | Fleet features: concurrent issues, nightly batches, portfolio report | in progress — **dispatcher** + **domain gate contract** ([ADR-004](docs/adr/ADR-004-dispatcher-and-gate-contract.md)) and the **discovery router** ([ADR-005](docs/adr/ADR-005-discovery-router.md)) built; all report-only / shadow |
+| 4 | Fleet features: concurrent issues, nightly batches, portfolio report | in progress — **dispatcher** + **domain gate contract** ([ADR-004](docs/adr/ADR-004-dispatcher-and-gate-contract.md)), the **discovery router** ([ADR-005](docs/adr/ADR-005-discovery-router.md)), and the **merge queue** ([ADR-006](docs/adr/ADR-006-merge-queue.md)) built; all report-only / shadow |
 
 The **discovery router** (`route-discoveries.mjs` + `file-discoveries.sh`, wired
 into `a3-execute.yml`) turns each problem the worker notices mid-run into a
@@ -202,6 +204,15 @@ no engine-core change. The **dispatcher** (`dispatch.mjs`, scheduled by
 `concurrency.max_parallel`, holding follow-ups whose files overlap an in-flight
 parent PR and draining held backlog oldest-first. Both ship report-only; see
 [ADR-004](docs/adr/ADR-004-dispatcher-and-gate-contract.md).
+
+The **merge queue** (`merge-queue.mjs`, scheduled by `a7-merge-queue.yml`) makes
+that parallel work *safe to land*: it serializes concurrent green PRs so N
+branches never merge against a stale base and clobber each other. Each tick it
+orders the queue and decides one action for the front PR — rebase if behind,
+re-verify `gates.required[]` on the rebased head, hand to the merge gate when
+green (so trailer-preserving squash is never regressed), or requeue on conflict
+(never force). Report-only until `merge_queue.mode=binding`; see
+[ADR-006](docs/adr/ADR-006-merge-queue.md).
 
 Every new AI seat ships in **shadow** mode and flips to **binding** only after
 5–10 PRs of human-reviewed verdicts (design §9).

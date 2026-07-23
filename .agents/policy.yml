@@ -138,6 +138,20 @@ budgets:
   per_issue_usd: 15
   monthly_usd: 400
   frontier_tier_requires_approval: true
+  # Cost ledger (integration plan §1.4). budget-gate.sh debits/enforces via the
+  # deterministic cost-ledger.mjs. ledger_mode is the build-now/flip-later dial:
+  #   shadow (default): compute + report WOULD-DENY; NEVER blocks (calibrate real
+  #     spend for 5-10 issues first). binding: DENY (exit 3) on a cap breach.
+  ledger_mode: shadow
+  # Per-model rates, USD per 1M tokens ({input, output}). REQUIRED for the ledger
+  # to compute a cost — an UNVERIFIED rate makes the cap meaningless (design §9),
+  # so this ships EMPTY: fill it with VERIFIED vendor pricing before flipping
+  # ledger_mode to binding. Until then every run records unpriced and
+  # cost-ledger.mjs surfaces the under-count loudly. Example:
+  #   pricing:
+  #     claude-sonnet-5: { input: 3, output: 15 }
+  #     claude-opus-4-8: { input: 15, output: 75 }
+  pricing: {}
 
 round_caps:                          # from production convergence data (design §5)
   small_diff: 3                      # <=10 changed lines

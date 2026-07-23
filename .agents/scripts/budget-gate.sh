@@ -50,24 +50,25 @@ fi
 # Ledger format (Phase 3): one JSON object per line per run:
 #   {"issue": 12, "seat": "planner", "vendor": "anthropic", "usd": 0.42, "month": "2026-07"}
 MONTH=$(date -u +%Y-%m)
-MONTH_SPENT=$(cat "$LEDGER_DIR"/*.jsonl 2>/dev/null | jq -s --arg m "$MONTH" \
-  '[.[] | select(.month == $m) | .usd] | add // 0')
 
-# Per-issue cap is skipped entirely for the "unknown" sentinel (P2-3): with no
-# issue to attribute to, only the monthly cap is meaningful.
-if [ "$ISSUE" != "unknown" ]; then
-  ISSUE_SPENT=$(cat "$LEDGER_DIR"/*.jsonl 2>/dev/null | jq -s --argjson n "$ISSUE" \
-    '[.[] | select(.issue == $n) | .usd] | add // 0')
-  echo "budget-gate: spent issue=\$${ISSUE_SPENT} month=\$${MONTH_SPENT}"
-  if [ "$(jq -n --argjson a "$ISSUE_SPENT" --argjson b "$PER_ISSUE" '$a >= $b')" = "true" ]; then
-    echo "budget-gate: DENY — per-issue cap reached for #${ISSUE}" >&2
-    exit 3
-  fi
-else
-  echo "budget-gate: spent month=\$${MONTH_SPENT} (no per-issue attribution)"
+# Deterministic summation + cap enforcement live in cost-ledger.mjs (Phase 3,
+# §1.4) — the math is unit-tested there, never inline jq the gate could get
+# wrong. cost-ledger handles the "unknown" sentinel (monthly cap only) and
+# surfaces unpriced spend loudly (never silently under-debits).
+#
+# ledger_mode gates enforcement (build-now / flip-later, like every other flag):
+#   shadow  (default): compute + report WOULD-DENY so real spend can be
+#            calibrated over 5-10 issues; NEVER blocks (--report, exit 0).
+#   binding: DENY (exit 3) on a real cap breach.
+LEDGER_MODE="$(node "$SCRIPT_DIR/policy-get.mjs" budgets.ledger_mode 2>/dev/null || echo shadow)"
+REPORT=()
+[ "$LEDGER_MODE" = "binding" ] || REPORT=(--report)
+set +e
+node "$SCRIPT_DIR/cost-ledger.mjs" check --ledger "$LEDGER_DIR" --issue "$ISSUE" --month "$MONTH" "${REPORT[@]}"
+RC=$?
+set -e
+if [ "$RC" != "0" ]; then
+  echo "budget-gate: DENY (cost-ledger exit ${RC}) — ledger_mode=binding, cap reached." >&2
+  exit "$RC"
 fi
-if [ "$(jq -n --argjson a "$MONTH_SPENT" --argjson b "$MONTHLY" '$a >= $b')" = "true" ]; then
-  echo "budget-gate: DENY — monthly cap reached (${MONTH})" >&2
-  exit 3
-fi
-echo "budget-gate: PASS"
+echo "budget-gate: PASS (ledger_mode=${LEDGER_MODE})"

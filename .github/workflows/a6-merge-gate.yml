@@ -24,6 +24,30 @@ on:
         description: "PR number to run the merge gate on"
         required: true
         type: string
+  # Reusability seam (§4.3): a DISPATCH-INPUT stage. A consumer's thin caller
+  # keeps the workflow_dispatch trigger (that is how a4/a5 chain to it) and
+  # forwards `pr` through `with:`. base_branch is the branch whose protection
+  # supplies the required-check fallback in merge-gate.sh.
+  workflow_call:
+    inputs:
+      pr:
+        type: string
+        required: true
+      base_branch:
+        type: string
+        required: false
+        default: main
+      policy_path:
+        type: string
+        required: false
+        default: .agents/policy.yml
+    secrets:
+      MERGE_BOT_TOKEN:
+        required: false
+      ENGINE_TOKEN:
+        # Read-only access to the (private) engine repo for the self-checkout;
+        # omit when the caller lives in the engine repo itself (OVERLAY.md §5).
+        required: false
 
 permissions:
   contents: read
@@ -31,7 +55,7 @@ permissions:
   pull-requests: write
 
 concurrency:
-  group: a6-merge-gate-${{ github.event.inputs.pr }}
+  group: a6-merge-gate-${{ inputs.pr }}
   cancel-in-progress: true
 
 jobs:
@@ -39,13 +63,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      PR: ${{ github.event.inputs.pr }}
+      PR: ${{ inputs.pr }}
       # P1-4: required-check fallback for merge-gate.sh when branch-protection
       # required-checks are unreadable (a6's GITHUB_TOKEN lacks the admin scope
       # that API needs). These are the three ci.yml JOB names — KEEP IN SYNC with
       # ci.yml and with the checks made required in branch protection. Without
       # this the gate cannot verify CI and, in binding mode, BLOCKS rather than
-      # merging vacuously ("couldn't verify" must not merge, §7).
+      # merging vacuously ("couldn't verify" must not merge, §7). A consumer repo
+      # declares its own list in policy.gates.required (the first source), so this
+      # engine-specific fallback only ever applies to runs against this repo — and
+      # if it did leak into a consumer, unknown check names BLOCK, never merge.
       REQUIRED_CHECKS: "checks,workflow-lint,secret-scan"
       # Merge-bot identity if provisioned (flip prerequisite), else GITHUB_TOKEN
       # which cannot merge protected main — so a mis-flip fails loudly, not silently.
@@ -53,17 +80,69 @@ jobs:
       GH_REPO: ${{ github.repository }}
       REPO_OWNER: ${{ github.repository_owner }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      # Protected branch whose required-status-checks merge-gate.sh reads as its
+      # second source (reusability seam).
+      BASE_BRANCH: ${{ inputs.base_branch || 'main' }}
+      # Consumer policy location (reusability seam); every .mjs reads this env.
+      AGENTS_POLICY_PATH: ${{ inputs.policy_path || '.agents/policy.yml' }}
     steps:
       - uses: actions/checkout@v4
+
+      # Reusability seam (§4.3): the checkout above is the CALLER's repo — the
+      # github context always belongs to the caller — so in a consumer run the
+      # engine's own scripts/seats/adapters/schema are not on disk at all. Check
+      # the engine out beside it, pinned to the exact commit of the reusable
+      # workflow being run, and read engine code from $ENGINE. In the engine's
+      # own runs job_workflow_ref is empty, $ENGINE is "." and every path below
+      # resolves exactly as it did before the seam.
+      - name: Resolve the engine checkout (reusability seam)
+        id: engine
+        env:
+          JOB_WORKFLOW_REF: ${{ github.job_workflow_ref }}
+        run: |
+          if [ -z "$JOB_WORKFLOW_REF" ]; then
+            { echo "dir=."; echo "repo="; } >> "$GITHUB_OUTPUT"
+            echo "ENGINE=." >> "$GITHUB_ENV"
+            exit 0
+          fi
+          { echo "dir=.engine"; printf 'repo=%s\n' "$(printf '%s' "$JOB_WORKFLOW_REF" | cut -d/ -f1,2)"; } >> "$GITHUB_OUTPUT"
+          echo "ENGINE=.engine" >> "$GITHUB_ENV"
+          # Never let the engine checkout leak into a consumer's commits or diffs.
+          echo "/.engine/" >> "$(git rev-parse --git-dir)/info/exclude"
+
+      - name: Check out the engine at the called ref
+        if: steps.engine.outputs.repo != ''
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.engine.outputs.repo }}
+          ref: ${{ github.job_workflow_sha }}
+          path: .engine
+          # The engine repo is private, so a consumer's GITHUB_TOKEN cannot read
+          # it: provision a read-only ENGINE_TOKEN (OVERLAY.md §5). Inside this
+          # repo GITHUB_TOKEN suffices and the fallback keeps working if the
+          # engine ever goes public.
+          token: ${{ secrets.ENGINE_TOKEN || secrets.GITHUB_TOKEN }}
+          # SECURITY (§13): do NOT leave the token in .engine/.git/config. This
+          # checkout is read-only (never pushed from), and the same job runs an
+          # LLM seat with Read/Glob/Grep over the workspace — a persisted
+          # credential would be readable by it (and by anything issue text can
+          # induce it to do). Nothing downstream needs the credential.
+          persist-credentials: false
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
-      - run: npm ci --ignore-scripts
+          cache-dependency-path: ${{ steps.engine.outputs.dir }}/package-lock.json
+      # Only the ENGINE's own dependencies (yaml, ajv) — a consumer's build
+      # tooling is the consumer's business (see the worker-pre hook, OVERLAY §3).
+      - name: Install engine dependencies
+        working-directory: ${{ steps.engine.outputs.dir }}
+        run: npm ci --ignore-scripts
 
       - name: Read enforcement mode
         id: mode
-        run: echo "mode=$(node .agents/scripts/policy-get.mjs enforcement.mode 2>/dev/null || echo shadow)" >> "$GITHUB_OUTPUT"
+        run: echo "mode=$(node "$ENGINE/.agents/scripts/policy-get.mjs" enforcement.mode 2>/dev/null || echo shadow)" >> "$GITHUB_OUTPUT"
 
       - name: Run the merge gate
         id: gate
@@ -76,7 +155,7 @@ jobs:
           [ "$MODE" = "binding" ] && EXEC=(--execute)
           set +e
           MERGE_GATE_OUT=/tmp/mg-result.json \
-          bash .agents/scripts/merge-gate.sh --pr "$PR" "${EXEC[@]}" > /tmp/mg-report.txt 2>&1
+          bash "$ENGINE/.agents/scripts/merge-gate.sh" --pr "$PR" "${EXEC[@]}" > /tmp/mg-report.txt 2>&1
           echo "rc=$?" >> "$GITHUB_OUTPUT"
           set -e
           cat /tmp/mg-report.txt

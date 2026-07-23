@@ -42,10 +42,45 @@ in a consumer repo dispatches **that repo's own same-named caller** at its base
 branch. Same filenames → the chain resolves with no per-dispatch wiring.
 `examples/callers/` holds a drop-in set.
 
+`ci.yml` is the one exception to "thin caller": it is **not** a caller at all.
+a3 dispatches it on the agent branch, and it must run *your* repo's gates — so
+you own its contents entirely. Keep only the filename, publish check-runs whose
+names match your `policy.gates.required[]`, and keep both triggers the engine
+relies on: `workflow_dispatch` (a3 and the merge queue dispatch it explicitly,
+because GITHUB_TOKEN pushes fire no events) and `push: branches: ["agent/**"]`.
+
+The caller job's `permissions:` block is a **ceiling** on the reusable workflow's
+own `permissions:` — grant at least what the stage declares (`examples/callers/`
+carries the correct set per stage) or the engine's `gh` calls fail mid-run.
+
 Context that already flows correctly through `workflow_call` (do **not** pass as
 inputs): `github.repository` is the *caller's* repo; `github.event` is the
 caller's triggering event (so `github.event.issue.*` is populated when the
 caller was triggered by `issues`). Secrets flow via `secrets: inherit`.
+
+### The two checkouts (why `$ENGINE` exists)
+
+Because the `github` context belongs to the caller, `actions/checkout` lands
+**your** repo in the workspace — the engine's own scripts, seat prompts, adapters
+and schema are not on disk. So every stage checks the engine out beside it:
+
+| | Where | Holds |
+|---|---|---|
+| workspace (`.`) | your repo, your triggering ref | `policy.yml`, `gates/`, `hooks/`, seat overlays, `.agents/out/**`, the code being changed |
+| `$ENGINE` | the engine, pinned to `github.job_workflow_sha` — the exact commit of the workflow being run | `.agents/scripts/**`, `.agents/seats/*.md`, `.agents/adapters/**`, `.agents/schema/**`, `.github/labels.json` |
+
+In the engine's own runs `$ENGINE` is `.` and nothing changes. In a consumer run
+it is `.engine/`, which the engine adds to `.git/info/exclude` so it can never
+appear in your commits or diffs. `npm ci` runs **inside `$ENGINE`**: the engine
+installs only its own dependencies, never yours — see the `worker-pre.sh` hook
+(§3) if the worker needs your toolchain installed first.
+
+Consequence for a **private** engine: your repo's `GITHUB_TOKEN` cannot read
+another repository, so that checkout uses `ENGINE_TOKEN` when present (§5). Give
+that token **read-only Contents on the engine repo and nothing else** — the
+engine checks out with `persist-credentials: false`, so it is never written to
+`.git/config` where the worker seat (or anything issue text induces it to do)
+could read it.
 
 ---
 
@@ -56,12 +91,26 @@ engine-repo-preserving default:
 
 | Input | Default | Meaning |
 |---|---|---|
-| `base_branch` | `main` | the protected branch PRs merge into; used for git ops, `gh pr create --base`, and the `--ref` of cross-stage dispatches |
+| `base_branch` | `main` | the protected branch PRs merge into; used for git ops (the plan branch is cut from it, the freshness merge and diff baselines use it), `gh pr create --base`, the branch-protection required-checks lookup, and the `--ref` of cross-stage dispatches |
 | `policy_path` | `.agents/policy.yml` | where the consumer's policy lives (read via `policy-get.mjs`; the engine never hardcodes a model or a gate) |
+
+Two stage-shape exceptions:
+
+- **Dispatch-input stages** (`a4-pr-panel`, `a5-autofix`, `a6-merge-gate`) also
+  take the inputs their `workflow_dispatch` trigger takes — `pr` (required),
+  plus `p1_count` and `reason` on a5 — because the previous stage starts them
+  with `gh workflow run … -f pr=N`. A caller forwards them verbatim; the engine
+  reads `inputs.*`, which resolves identically on both triggers.
+- **`a7-merge-queue`** takes `base_branch` as an override: given, it wins;
+  omitted, the queue falls back to `merge_queue.base_branch` in policy (the
+  engine's own source of truth for its schedule runs).
 
 Secrets are declared `required: false` and consumed from `secrets: inherit`:
 `ANTHROPIC_API_KEY` (planner/worker), `OPENAI_API_KEY` / `GEMINI_API_KEY` /
-`XAI_API_KEY` (panel, optional), `MERGE_BOT_TOKEN` (merge identity, flip only).
+`XAI_API_KEY` (panel, optional), `MERGE_BOT_TOKEN` (merge identity, flip only),
+and **`ENGINE_TOKEN`** — read-only access to the private engine repo for the
+self-checkout (§1). Without it a consumer run fails at the engine checkout; the
+engine's own runs fall back to `GITHUB_TOKEN` and need nothing.
 
 Everything else that varies per repo is **policy**, not an input — one dial,
 read from `policy_path`:
@@ -82,9 +131,12 @@ read from `policy_path`:
 | `.github/workflows/*.yml` | thin callers (§1) | same filenames as the engine; `uses: …@v1` |
 | `.agents/policy.yml` | the dial | shape per this repo's `.agents/policy.yml`; supply `gates.required[]`, budgets, modes, `force_route` |
 | `.agents/gates/*.sh` (+ a CI job publishing each check) | domain gate *implementations* | each publishes a check-run named in `gates.required[]` |
-| `.agents/seats/*.overlay.md` | seat-prompt additions | appended to the engine seat prompt; app conventions (RLS, migration location, …). NEVER contradicts the engine seat's non-negotiables |
-| `.agents/hooks/worker-pre.sh` / `worker-post.sh` | pre/post worker lifecycle | optional; called if present (e.g. worktree + bead create/close). Repo-relative paths only |
+| `.agents/seats/*.overlay.md` | seat-prompt additions | appended **after** the engine seat, under a labelled heading; app conventions (RLS, migration location, …). NEVER contradicts the engine seat's non-negotiables. Panel seats: applied by `run-panel.mjs`. Planner/worker: the stage prompt tells the seat to read `<seat>.overlay.md` if present |
+| `.agents/hooks/worker-pre.sh` | before the worker seat runs (a3, a5) | optional; called if present, with the issue number. Where a worktree + bead are created, and where you install **your** toolchain (the engine installs only its own deps). **Hard-fails the run** — a half-prepared environment must not run |
+| `.agents/hooks/worker-post.sh` | after the worker's PR is open (a3, a5) | optional; called if present, with issue number + PR URL. Bead close, memory write-back. A failure here is a warning, never a failed run |
 | `.agents/hooks/discovery-post-file.sh` | after each discovery is filed | optional; called if present (engine discovery-router §11) |
+| `.claude/commands/*.md` | the worker's internal specialist reviews | copy them from the engine at onboarding — they are prompts, and claude-code-action resolves them from **your** workspace, not from `$ENGINE` |
+| `ci.yml` | your gates | not a caller (§1); publishes the check-runs named in `gates.required[]` |
 
 **Must-not-change contracts** (consumers build against these; extend, never
 rename/reshape): the `discoveries.ndjson` record, `discovery-plan.json`, the
@@ -112,15 +164,25 @@ as trust grows.
    (start every mode at `shadow`).
 3. Add each gate implementation + its CI job (the check names must match
    `gates.required[]`).
-4. Add secrets (`ANTHROPIC_API_KEY`; vendor keys + `MERGE_BOT_TOKEN` at the flip).
+4. Add secrets: `ENGINE_TOKEN` (read-only, contents-only fine-grained PAT on the
+   engine repo — required for the engine self-checkout while the engine is
+   private) and `ANTHROPIC_API_KEY`; vendor keys + `MERGE_BOT_TOKEN` at the flip.
+   Also allow the engine repo's workflows to be used by your repo (engine repo →
+   Settings → Actions → Access).
 5. Branch protection on your base branch: require the `gates.required[]` checks
    by job name; disallow direct pushes. "Allow Actions to create PRs."
-6. Run `setup-labels` to sync labels.
-7. Calibrate 5–10 shadow PRs per component, then flip its mode to `binding`.
+6. Copy the engine's `.claude/commands/*.md` (internal specialist reviews) and
+   add any `.agents/seats/*.overlay.md` your repo needs.
+7. Run `setup-labels` (its caller syncs the engine's label set into your repo).
+8. Calibrate 5–10 shadow PRs per component, then flip its mode to `binding`.
 
 ---
 
 ## 6. Versioning
+
+**`v1` is not cut yet** — the first consumer onboarding is its smoke test, and a
+tag that nothing has run is a promise, not a contract (ADR-009). Until then, pin
+a commit SHA if you must onboard early.
 
 The engine is tagged (`v1`, `v1.2`, …); consumers pin `uses: …@v1`. `v1` moves
 only for backward-compatible changes to the contracts in §2–§3; a breaking

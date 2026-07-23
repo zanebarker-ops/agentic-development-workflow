@@ -23,13 +23,40 @@ on:
         description: "PR number to review"
         required: true
         type: string
+  # Reusability seam (§4.3): a DISPATCH-INPUT stage. A consumer's thin caller
+  # keeps the workflow_dispatch trigger (that is how a3/a5 chain to it) and
+  # forwards `pr` through `with:`. `inputs.pr` reads the same on both triggers.
+  workflow_call:
+    inputs:
+      pr:
+        type: string
+        required: true
+      base_branch:
+        type: string
+        required: false
+        default: main
+      policy_path:
+        type: string
+        required: false
+        default: .agents/policy.yml
+    secrets:
+      OPENAI_API_KEY:
+        required: false
+      GEMINI_API_KEY:
+        required: false
+      XAI_API_KEY:
+        required: false
+      ENGINE_TOKEN:
+        # Read-only access to the (private) engine repo for the self-checkout;
+        # omit when the caller lives in the engine repo itself (OVERLAY.md §5).
+        required: false
 
 permissions:
   contents: read
   pull-requests: write
 
 concurrency:
-  group: a4-pr-panel-${{ github.event.inputs.pr }}
+  group: a4-pr-panel-${{ inputs.pr }}
   cancel-in-progress: true
 
 jobs:
@@ -37,11 +64,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      PR: ${{ github.event.inputs.pr }}
+      PR: ${{ inputs.pr }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
       REPO_OWNER: ${{ github.repository_owner }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      # Protected branch this repo's PRs merge into — the `--ref` the downstream
+      # a5/a6 dispatches resolve against (reusability seam).
+      BASE_BRANCH: ${{ inputs.base_branch || 'main' }}
+      # Consumer policy location (reusability seam); every .mjs reads this env.
+      AGENTS_POLICY_PATH: ${{ inputs.policy_path || '.agents/policy.yml' }}
       # Vendor keys — absent until the owner adds them; the driver then uses the
       # stub for any seat whose vendors all lack a key.
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -55,11 +87,57 @@ jobs:
         with:
           fetch-depth: 0
 
+      # Reusability seam (§4.3): the checkout above is the CALLER's repo — the
+      # github context always belongs to the caller — so in a consumer run the
+      # engine's own scripts/seats/adapters/schema are not on disk at all. Check
+      # the engine out beside it, pinned to the exact commit of the reusable
+      # workflow being run, and read engine code from $ENGINE. In the engine's
+      # own runs job_workflow_ref is empty, $ENGINE is "." and every path below
+      # resolves exactly as it did before the seam.
+      - name: Resolve the engine checkout (reusability seam)
+        id: engine
+        env:
+          JOB_WORKFLOW_REF: ${{ github.job_workflow_ref }}
+        run: |
+          if [ -z "$JOB_WORKFLOW_REF" ]; then
+            { echo "dir=."; echo "repo="; } >> "$GITHUB_OUTPUT"
+            echo "ENGINE=." >> "$GITHUB_ENV"
+            exit 0
+          fi
+          { echo "dir=.engine"; printf 'repo=%s\n' "$(printf '%s' "$JOB_WORKFLOW_REF" | cut -d/ -f1,2)"; } >> "$GITHUB_OUTPUT"
+          echo "ENGINE=.engine" >> "$GITHUB_ENV"
+          # Never let the engine checkout leak into a consumer's commits or diffs.
+          echo "/.engine/" >> "$(git rev-parse --git-dir)/info/exclude"
+
+      - name: Check out the engine at the called ref
+        if: steps.engine.outputs.repo != ''
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.engine.outputs.repo }}
+          ref: ${{ github.job_workflow_sha }}
+          path: .engine
+          # The engine repo is private, so a consumer's GITHUB_TOKEN cannot read
+          # it: provision a read-only ENGINE_TOKEN (OVERLAY.md §5). Inside this
+          # repo GITHUB_TOKEN suffices and the fallback keeps working if the
+          # engine ever goes public.
+          token: ${{ secrets.ENGINE_TOKEN || secrets.GITHUB_TOKEN }}
+          # SECURITY (§13): do NOT leave the token in .engine/.git/config. This
+          # checkout is read-only (never pushed from), and the same job runs an
+          # LLM seat with Read/Glob/Grep over the workspace — a persisted
+          # credential would be readable by it (and by anything issue text can
+          # induce it to do). Nothing downstream needs the credential.
+          persist-credentials: false
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
-      - run: npm ci --ignore-scripts
+          cache-dependency-path: ${{ steps.engine.outputs.dir }}/package-lock.json
+      # Only the ENGINE's own dependencies (yaml, ajv) — a consumer's build
+      # tooling is the consumer's business (see the worker-pre hook, OVERLAY §3).
+      - name: Install engine dependencies
+        working-directory: ${{ steps.engine.outputs.dir }}
+        run: npm ci --ignore-scripts
 
       - name: Gather PR inputs as data files (§13.2 — never interpolated)
         run: |
@@ -84,7 +162,7 @@ jobs:
 
       - name: Run the review panel (shadow — advisory only)
         run: |
-          node .agents/scripts/run-panel.mjs \
+          node "$ENGINE/.agents/scripts/run-panel.mjs" \
             --plan-file /tmp/panel/plan.txt \
             --diff-file /tmp/panel/diff.txt \
             --context-file /tmp/panel/context.txt \
@@ -100,11 +178,11 @@ jobs:
             printf 'No verdicts — no vendor keys configured and the stub is disabled.\n' > /tmp/panel/table.md
             exit 0
           fi
-          WORKER_VENDOR=$(node .agents/scripts/policy-get.mjs seats.worker.vendors.0)
+          WORKER_VENDOR=$(node "$ENGINE/.agents/scripts/policy-get.mjs" seats.worker.vendors.0)
           # review-correctness + review-security are the binding-candidate seats
           # (design §3); review-quality is always advisory. Non-zero exit (REDO/
           # BLOCKED) is expected and MUST NOT fail the shadow job.
-          node .agents/scripts/aggregate-verdicts.mjs \
+          node "$ENGINE/.agents/scripts/aggregate-verdicts.mjs" \
             --binding review-correctness,review-security \
             --worker-vendor "$WORKER_VENDOR" \
             --out /tmp/panel/result.json \
@@ -138,7 +216,7 @@ jobs:
           # cannot carry its approvals onto newer commits — failure default).
           if [ -f /tmp/panel/result.json ]; then
             HEAD_SHA=$(jq -r '.headRefOid' /tmp/panel/pr.json)
-            node .agents/scripts/panel-result.mjs render \
+            node "$ENGINE/.agents/scripts/panel-result.mjs" render \
               --result /tmp/panel/result.json --head "$HEAD_SHA" >> /tmp/panel/comment.md
           fi
           gh pr comment "$PR" --body-file /tmp/panel/comment.md
@@ -150,10 +228,10 @@ jobs:
           # below is a second gate). Once enforcement.mode=binding, a REDO hands
           # the PR to the round-capped autofix loop, passing the P1 count so its
           # round-state stays deterministic (no comment parsing).
-          MODE=$(node .agents/scripts/policy-get.mjs enforcement.mode 2>/dev/null || echo shadow)
+          MODE=$(node "$ENGINE/.agents/scripts/policy-get.mjs" enforcement.mode 2>/dev/null || echo shadow)
           if [ "$MODE" = "binding" ]; then
             P1=$(jq -r '.p1_count // 0' /tmp/panel/result.json)
-            gh workflow run a5-autofix.yml --ref main -f pr="$PR" -f p1_count="$P1" -f reason=redo || true
+            gh workflow run a5-autofix.yml --ref "$BASE_BRANCH" -f pr="$PR" -f p1_count="$P1" -f reason=redo || true
           else
             echo "a4-panel: enforcement.mode=${MODE} — REDO is advisory; not dispatching autofix."
           fi
@@ -168,7 +246,7 @@ jobs:
           # enforcement.mode=binding (a6 re-checks the mode itself). So the merge
           # gate now runs automatically on every APPROVE rather than by manual
           # dispatch. a5's REDO dispatch stays binding-gated (it spends rounds).
-          gh workflow run a6-merge-gate.yml --ref main -f pr="$PR" || true
+          gh workflow run a6-merge-gate.yml --ref "$BASE_BRANCH" -f pr="$PR" || true
 
       - name: Escalate on infrastructure failure (never silent, §13)
         if: failure()

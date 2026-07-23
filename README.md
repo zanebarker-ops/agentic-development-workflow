@@ -157,7 +157,7 @@ back to a deterministic stub. Add a real key (and set `PANEL_STUB: "0"` in
                      a7-merge-queue report-only until merge_queue.mode=binding;
                      janitor report-only until janitor.mode=binding)
 examples/callers/   thin caller workflows a consumer repo drops in (reusability
-                    seam §4.3; see .agents/OVERLAY.md)
+                    seam §4.3; see .agents/OVERLAY.md + ADR-009)
 plans/              committed plan docs per issue
 docs/               design spec + ADRs
 src/, test/         the TypeScript demo target (eslint · tsc --strict · vitest)
@@ -187,7 +187,7 @@ Verification commands: `npm run lint` · `npm run typecheck` · `npm test`
 | 1 | Cross-vendor PR panel (OpenAI + Gemini) in **shadow**, aggregation + round caps live | done ✓ (runs stubbed; add `OPENAI_API_KEY`/`GEMINI_API_KEY` for real reviews) |
 | 2 | Binding review seats, autofix loop, merge-gate bot with trailer preservation | **built dormant** — all plumbing exists behind `enforcement.mode: shadow`; flip is config + keys + calibration ([ADR-003](docs/adr/ADR-003-phase-2-binding-ready-dormant.md)) |
 | 3 | Triage, post-merge verifier, cost ledger + verified pricing, janitor cron | in progress — **cost ledger** ([ADR-007](docs/adr/ADR-007-cost-ledger.md)) and the **janitor** ([ADR-008](docs/adr/ADR-008-janitor.md)) built, report-only behind their policy flags (`budgets.ledger_mode` / `janitor.mode`); post-merge verifier + triage remain |
-| 4 | Fleet features: concurrent issues, nightly batches, portfolio report | in progress — **dispatcher** + **domain gate contract** ([ADR-004](docs/adr/ADR-004-dispatcher-and-gate-contract.md)), the **discovery router** ([ADR-005](docs/adr/ADR-005-discovery-router.md)), and the **merge queue** ([ADR-006](docs/adr/ADR-006-merge-queue.md)) built; **reusability seam** started ([.agents/OVERLAY.md](.agents/OVERLAY.md) contract + `workflow_call` on the report-only fleet workflows + `examples/callers/`); all report-only / shadow |
+| 4 | Fleet features: concurrent issues, nightly batches, portfolio report | in progress — **dispatcher** + **domain gate contract** ([ADR-004](docs/adr/ADR-004-dispatcher-and-gate-contract.md)), the **discovery router** ([ADR-005](docs/adr/ADR-005-discovery-router.md)), and the **merge queue** ([ADR-006](docs/adr/ADR-006-merge-queue.md)) built; the **reusability seam** ([ADR-009](docs/adr/ADR-009-reusability-seam.md)): every workflow is `workflow_call`-able with an engine self-checkout, `base_branch`/`policy_path` inputs and drop-in `examples/callers/` — awaiting the first consumer smoke test before `v1` is tagged; all report-only / shadow |
 
 The **discovery router** (`route-discoveries.mjs` + `file-discoveries.sh`, wired
 into `a3-execute.yml`) turns each problem the worker notices mid-run into a

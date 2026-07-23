@@ -1,7 +1,7 @@
-# Consumer thin caller for a DISPATCH-INPUT stage — TARGET shape (activates once
-# the engine's a4-pr-panel.yml exposes workflow_call with a `pr` input; see
-# OVERLAY.md §2). Keep this filename: a4-pr-panel.yml. The stage is started by
-# `gh workflow run a4-pr-panel.yml -f pr=N`, so the caller FORWARDS that input.
+# Consumer thin caller for a DISPATCH-INPUT stage. Keep this filename:
+# a4-pr-panel.yml. The stage is started by `gh workflow run a4-pr-panel.yml
+# --ref <base> -f pr=N` (a3/a5 chain to it that way), so the caller keeps the
+# workflow_dispatch trigger and FORWARDS that input to the engine.
 name: a4-pr-panel
 on:
   workflow_dispatch:

@@ -88,7 +88,9 @@ CHECKS_SOURCE="policy.gates.required"
 REQ_CHECKS_JSON="$(node "$SCRIPT_DIR/gate-check.mjs" list 2>/dev/null || echo '[]')"
 if ! jq -e 'type == "array" and length > 0' <<<"$REQ_CHECKS_JSON" >/dev/null 2>&1; then
   CHECKS_SOURCE="branch-protection"
-  REQ_CHECKS_JSON="$(gh api "repos/$GH_REPO/branches/main/protection/required_status_checks" \
+  # BASE_BRANCH is the protected branch PRs merge into — supplied by a6 from its
+  # base_branch input (reusability seam §4.3); "main" preserves prior behavior.
+  REQ_CHECKS_JSON="$(gh api "repos/$GH_REPO/branches/${BASE_BRANCH:-main}/protection/required_status_checks" \
     --jq '([.contexts[]?] + [.checks[]?.context]) | unique' 2>/dev/null || true)"
   if [ -z "$REQ_CHECKS_JSON" ] || [ "$REQ_CHECKS_JSON" = "null" ]; then
     if [ -n "${REQUIRED_CHECKS:-}" ]; then

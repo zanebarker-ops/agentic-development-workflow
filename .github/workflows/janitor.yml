@@ -35,6 +35,11 @@ on:
         type: string
         required: false
         default: .agents/policy.yml
+    secrets:
+      ENGINE_TOKEN:
+        # Read-only access to the (private) engine repo for the self-checkout;
+        # omit when the caller lives in the engine repo itself (OVERLAY.md §5).
+        required: false
 
 permissions:
   contents: read
@@ -58,15 +63,62 @@ jobs:
       AGENTS_POLICY_PATH: ${{ inputs.policy_path || '.agents/policy.yml' }}
     steps:
       - uses: actions/checkout@v4
+
+      # Reusability seam (§4.3): the checkout above is the CALLER's repo — the
+      # github context always belongs to the caller — so in a consumer run the
+      # engine's own scripts/seats/adapters/schema are not on disk at all. Check
+      # the engine out beside it, pinned to the exact commit of the reusable
+      # workflow being run, and read engine code from $ENGINE. In the engine's
+      # own runs job_workflow_ref is empty, $ENGINE is "." and every path below
+      # resolves exactly as it did before the seam.
+      - name: Resolve the engine checkout (reusability seam)
+        id: engine
+        env:
+          JOB_WORKFLOW_REF: ${{ github.job_workflow_ref }}
+        run: |
+          if [ -z "$JOB_WORKFLOW_REF" ]; then
+            { echo "dir=."; echo "repo="; } >> "$GITHUB_OUTPUT"
+            echo "ENGINE=." >> "$GITHUB_ENV"
+            exit 0
+          fi
+          { echo "dir=.engine"; printf 'repo=%s\n' "$(printf '%s' "$JOB_WORKFLOW_REF" | cut -d/ -f1,2)"; } >> "$GITHUB_OUTPUT"
+          echo "ENGINE=.engine" >> "$GITHUB_ENV"
+          # Never let the engine checkout leak into a consumer's commits or diffs.
+          echo "/.engine/" >> "$(git rev-parse --git-dir)/info/exclude"
+
+      - name: Check out the engine at the called ref
+        if: steps.engine.outputs.repo != ''
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.engine.outputs.repo }}
+          ref: ${{ github.job_workflow_sha }}
+          path: .engine
+          # The engine repo is private, so a consumer's GITHUB_TOKEN cannot read
+          # it: provision a read-only ENGINE_TOKEN (OVERLAY.md §5). Inside this
+          # repo GITHUB_TOKEN suffices and the fallback keeps working if the
+          # engine ever goes public.
+          token: ${{ secrets.ENGINE_TOKEN || secrets.GITHUB_TOKEN }}
+          # SECURITY (§13): do NOT leave the token in .engine/.git/config. This
+          # checkout is read-only (never pushed from), and the same job runs an
+          # LLM seat with Read/Glob/Grep over the workspace — a persisted
+          # credential would be readable by it (and by anything issue text can
+          # induce it to do). Nothing downstream needs the credential.
+          persist-credentials: false
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
-      - run: npm ci --ignore-scripts
+          cache-dependency-path: ${{ steps.engine.outputs.dir }}/package-lock.json
+      # Only the ENGINE's own dependencies (yaml, ajv) — a consumer's build
+      # tooling is the consumer's business (see the worker-pre hook, OVERLAY §3).
+      - name: Install engine dependencies
+        working-directory: ${{ steps.engine.outputs.dir }}
+        run: npm ci --ignore-scripts
 
       - name: Read janitor mode
         id: mode
-        run: echo "mode=$(node .agents/scripts/policy-get.mjs janitor.mode 2>/dev/null || echo shadow)" >> "$GITHUB_OUTPUT"
+        run: echo "mode=$(node "$ENGINE/.agents/scripts/policy-get.mjs" janitor.mode 2>/dev/null || echo shadow)" >> "$GITHUB_OUTPUT"
 
       - name: Gather fleet state as data
         run: |
@@ -145,7 +197,7 @@ jobs:
 
       - name: Compute the reconciliation plan (deterministic)
         run: |
-          node .agents/scripts/janitor.mjs plan --input /tmp/jan/state.json \
+          node "$ENGINE/.agents/scripts/janitor.mjs" plan --input /tmp/jan/state.json \
             --out /tmp/jan/plan.json | tee /tmp/jan/plan.txt
 
       - name: Publish the plan to the run summary

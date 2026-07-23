@@ -1,0 +1,13 @@
+# actionlint configuration.
+#
+# `github.job_workflow_ref` / `github.job_workflow_sha` are real, documented
+# properties of the github context — for a job that runs a REUSABLE workflow they
+# carry the ref/commit of the called workflow file itself, which is how the
+# engine checks its own code out beside a consumer's repo (see the "Resolve the
+# engine checkout" steps and .agents/OVERLAY.md §1). actionlint 1.7.7 does not
+# yet model them, so it reports them as undefined properties. Ignore only that
+# exact message; every other expression error stays fatal.
+paths:
+  .github/workflows/**:
+    ignore:
+      - 'property "job_workflow_(ref|sha)" is not defined'

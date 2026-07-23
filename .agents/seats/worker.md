@@ -49,7 +49,8 @@ after you finish). Your only job is to *notice and describe*, deterministically:
 
 - For each separable problem you notice, **append one JSON object** (one line) to
   `.agents/out/discoveries.ndjson` (create the file/dir if needed). The record
-  shape is in `.agents/schema/discovery.schema.json`:
+  shape is in `ENGINE_DIR/.agents/schema/discovery.schema.json` (`ENGINE_DIR` is
+  given in your invocation; it is `.` when the engine drives its own repo):
   `id`, `title`, `description` (incl. reproduction), `file`, `line`, `category`
   (`bug | test-gap | docs | security | schema | refactor | data-loss`),
   `severity` (`P1|P2|P3`), `estimated_lines`, `proposed_disposition`
@@ -76,17 +77,18 @@ decide only *where the fix lands*, never *whether it is tracked*. Nothing is los
 ## Internal self-review → Reviewed-By trailers (chain of custody, design §7)
 
 This step is **gated on enforcement**. Before you finish, read the mode with
-`node .agents/scripts/policy-get.mjs enforcement.mode` — that exact command is
-the only `node` invocation allow-listed for your session (`Bash(node
-.agents/scripts/policy-get.mjs:*)`); no other `node …` call will run.
+`node ENGINE_DIR/.agents/scripts/policy-get.mjs enforcement.mode` — that exact
+command is the only `node` invocation allow-listed for your session (`Bash(node
+ENGINE_DIR/.agents/scripts/policy-get.mjs:*)`); no other `node …` call will run.
+Substitute the `ENGINE_DIR` value given in your invocation.
 
 - If it prints `shadow` (the default while the panel calibrates), **skip this
   section** — do not run the specialists.
 - If it prints `binding`, perform each internal specialist review **yourself**.
   There is no slash-command or skill mechanism in your session, so do not try to
   "run" them: instead **Read** each prompt file with the Read tool and carry out
-  the review it describes against the current diff (`main`…your branch), fixing
-  what it says to fix in scope. Do this for:
+  the review it describes against the current diff (the base branch…your
+  branch), fixing what it says to fix in scope. Do this for:
   - `.claude/commands/security-auditor.md`
   - `.claude/commands/bug-finder.md`
   - `.claude/commands/code-reviewer.md`

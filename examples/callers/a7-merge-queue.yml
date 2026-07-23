@@ -14,5 +14,6 @@ jobs:
   merge-queue:
     uses: zanebarker-ops/agentic-development-workflow/.github/workflows/a7-merge-queue.yml@v1
     with:
-      policy_path: .agents/policy.yml # queue base branch comes from merge_queue.base_branch in policy
+      base_branch: dev # wins over merge_queue.base_branch in policy; omit to use policy
+      policy_path: .agents/policy.yml
     secrets: inherit

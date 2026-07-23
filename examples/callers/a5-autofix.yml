@@ -1,0 +1,38 @@
+# Consumer thin caller for the autofix loop (a DISPATCH-INPUT stage). Keep this
+# filename: a5-autofix.yml. a4 chains to it with `gh workflow run a5-autofix.yml
+# --ref <base> -f pr=N -f p1_count=K -f reason=redo`, so the caller keeps the
+# workflow_dispatch trigger and forwards all three inputs.
+# Inert until your policy sets enforcement.mode: binding.
+name: a5-autofix
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "PR number to autofix"
+        required: true
+        type: string
+      p1_count:
+        description: "P1 findings from the triggering panel round"
+        required: false
+        default: "0"
+        type: string
+      reason:
+        description: "why (redo|ci)"
+        required: false
+        default: "redo"
+        type: string
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+  actions: write
+jobs:
+  autofix:
+    uses: zanebarker-ops/agentic-development-workflow/.github/workflows/a5-autofix.yml@v1
+    with:
+      pr: ${{ inputs.pr }}
+      p1_count: ${{ inputs.p1_count }}
+      reason: ${{ inputs.reason }}
+      base_branch: dev
+      policy_path: .agents/policy.yml
+    secrets: inherit

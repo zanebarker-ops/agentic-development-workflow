@@ -180,7 +180,7 @@ Verification commands: `npm run lint` · `npm run typecheck` · `npm test`
 | 0 | Skeleton, planner + worker (Anthropic), CI, labels, human reviews everything | done ✓ |
 | 1 | Cross-vendor PR panel (OpenAI + Gemini) in **shadow**, aggregation + round caps live | done ✓ (runs stubbed; add `OPENAI_API_KEY`/`GEMINI_API_KEY` for real reviews) |
 | 2 | Binding review seats, autofix loop, merge-gate bot with trailer preservation | **built dormant** — all plumbing exists behind `enforcement.mode: shadow`; flip is config + keys + calibration ([ADR-003](docs/adr/ADR-003-phase-2-binding-ready-dormant.md)) |
-| 3 | Triage, post-merge verifier, cost ledger + verified pricing, janitor cron | — |
+| 3 | Triage, post-merge verifier, cost ledger + verified pricing, janitor cron | in progress — **cost ledger** core built ([ADR-007](docs/adr/ADR-007-cost-ledger.md)), report-only behind `budgets.ledger_mode: shadow` (fill `budgets.pricing` + wire the ledger write to flip) |
 | 4 | Fleet features: concurrent issues, nightly batches, portfolio report | in progress — **dispatcher** + **domain gate contract** ([ADR-004](docs/adr/ADR-004-dispatcher-and-gate-contract.md)) and the **discovery router** ([ADR-005](docs/adr/ADR-005-discovery-router.md)) built; all report-only / shadow |
 
 The **discovery router** (`route-discoveries.mjs` + `file-discoveries.sh`, wired

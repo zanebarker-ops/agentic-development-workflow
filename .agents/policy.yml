@@ -34,6 +34,39 @@ checkpoints:
   merge_production:    gate
   budget_escalation:   gate          # frontier-tier spend or cap breach
   round_cap_exhausted: gate          # review loop didn't converge
+  schema_destructive:  gate          # PERMANENT: destructive DDL never runs unattended
+                                     # (integration plan §7 — a non-negotiable gate even
+                                     # at full autonomy; the apply step stays human)
+
+# ----------------------------------------------------------------------------
+# Domain gate contract (integration plan §1.3, §4.2). The generic engine reads
+# THIS declared list; it never learns what a database or a browser is. Each name
+# is a CI check-run (a job publishing a check of that name) that must be green on
+# the PR head SHA before the merge gate is satisfied. Adding a domain gate
+# (playwright-smoke, supabase-safety, lighthouse, …) is an edit here plus a CI
+# job that publishes it — no engine-core change. Resolved by gate-check.mjs;
+# honored by merge-gate.sh and ci.yml. Names are CHECK-RUN (job) names, matched
+# whole-string against the Checks API.
+gates:
+  required: [checks, workflow-lint, secret-scan]
+
+# ----------------------------------------------------------------------------
+# Dispatcher (integration plan §1.1). The router produces queued work; the
+# dispatcher is the consumer that starts it in parallel, capped. Decisions are
+# deterministic (dispatch.mjs); the scheduler workflow (a0-dispatch.yml) only
+# gathers state and enacts them. Ships REPORT-ONLY (shadow) — see a0-dispatch.yml.
+concurrency:
+  max_parallel: 2                    # at most N issue-chains in flight at once
+                                     # (integration plan build order §6.3: start at 2)
+  mode: shadow                       # shadow = a0-dispatch reports the plan, changes
+                                     # no labels; binding = it claims/promotes for real
+
+drain:
+  promote_held: true                 # as a slot frees, promote the oldest held
+                                     # (agent:found) issue to agent:queued
+  overlap_hold: true                 # hold a follow-up whose target files intersect
+                                     # its still-in-flight parent PR's diff until the
+                                     # parent merges (deterministic file-set check)
 
 risk_overrides:                      # labels that force gates regardless of dial
   "risk:high": { merge_staging: gate }

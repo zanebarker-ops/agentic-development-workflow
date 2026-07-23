@@ -55,17 +55,23 @@ gh api "repos/$GH_REPO/commits/$SHA/check-runs" --paginate \
   | jq -s '.' > "$WORK/checks.json" 2>/dev/null || true
 jq -e 'type == "array"' "$WORK/checks.json" >/dev/null 2>&1 || echo '[]' > "$WORK/checks.json"
 
-# Required checks: branch protection is the source of truth. If it is
-# unreadable (no admin scope), fall back to $REQUIRED_CHECKS or empty and warn —
-# never silently treat "couldn't check" as "all green".
-REQ_CHECKS_JSON="$(gh api "repos/$GH_REPO/branches/main/protection/required_status_checks" \
-  --jq '([.contexts[]?] + [.checks[]?.context]) | unique' 2>/dev/null || true)"
-if [ -z "$REQ_CHECKS_JSON" ] || [ "$REQ_CHECKS_JSON" = "null" ]; then
-  if [ -n "${REQUIRED_CHECKS:-}" ]; then
-    REQ_CHECKS_JSON="$(jq -R 'split(",")' <<<"$REQUIRED_CHECKS")"
-  else
-    echo "merge-gate: NOTICE — branch protection required-checks unreadable and REQUIRED_CHECKS unset; check verification is vacuous this run." >&2
-    REQ_CHECKS_JSON='[]'
+# Required checks — the domain gate contract (integration plan §1.3, §4.2). The
+# DECLARED list in policy.gates.required is the source of truth: the engine reads
+# names and verifies each is green on the head SHA; it never learns what a gate
+# does. gate-check.mjs is the single resolver. Fallbacks preserve prior behavior
+# when the list is undeclared: branch protection, then $REQUIRED_CHECKS, then
+# empty-with-warning — never silently treat "couldn't check" as "all green".
+REQ_CHECKS_JSON="$(node "$SCRIPT_DIR/gate-check.mjs" list 2>/dev/null || echo '[]')"
+if ! jq -e 'type == "array" and length > 0' <<<"$REQ_CHECKS_JSON" >/dev/null 2>&1; then
+  REQ_CHECKS_JSON="$(gh api "repos/$GH_REPO/branches/main/protection/required_status_checks" \
+    --jq '([.contexts[]?] + [.checks[]?.context]) | unique' 2>/dev/null || true)"
+  if [ -z "$REQ_CHECKS_JSON" ] || [ "$REQ_CHECKS_JSON" = "null" ]; then
+    if [ -n "${REQUIRED_CHECKS:-}" ]; then
+      REQ_CHECKS_JSON="$(jq -R 'split(",")' <<<"$REQUIRED_CHECKS")"
+    else
+      echo "merge-gate: NOTICE — policy.gates.required undeclared, branch protection required-checks unreadable, and REQUIRED_CHECKS unset; check verification is vacuous this run." >&2
+      REQ_CHECKS_JSON='[]'
+    fi
   fi
 fi
 

@@ -57,7 +57,9 @@ agent:queued → agent:planning → plan:review → plan:approved
 
 | Label | Applied by | Meaning |
 |---|---|---|
+| `agent:found` | discovery router (later) | discovered work, not yet dispatched; dispatcher drains oldest-first |
 | `agent:queued` | human (later: triage seat) | start the pipeline on this issue |
+| `agent:held` | dispatcher | ready but held: overlaps an in-flight parent PR, or a cascade-depth hold |
 | `agent:planning` | workflow | planner session in progress |
 | `plan:review` | workflow | plan posted, awaiting approval |
 | `plan:approved` | **human only** | checkpoint #1 passed; triggers execution |
@@ -121,9 +123,10 @@ back to a deterministic stub. Add a real key (and set `PANEL_STUB: "0"` in
                     scripts/ (aggregation, caps, gates — deterministic)
 .claude/            worker session config: CLAUDE.md, internal specialist
                     commands, defense-in-depth hooks
-.github/workflows/  a1-plan · a3-execute · a4-pr-panel · a5-autofix ·
-                    a6-merge-gate · ci · setup-labels
-                    (a5/a6 are Phase 2, dormant until enforcement.mode=binding)
+.github/workflows/  a0-dispatch · a1-plan · a3-execute · a4-pr-panel ·
+                    a5-autofix · a6-merge-gate · ci · setup-labels
+                    (a5/a6 dormant until enforcement.mode=binding;
+                     a0-dispatch report-only until concurrency.mode=binding)
 plans/              committed plan docs per issue
 docs/               design spec + ADRs
 src/, test/         the TypeScript demo target (eslint · tsc --strict · vitest)
@@ -153,7 +156,18 @@ Verification commands: `npm run lint` · `npm run typecheck` · `npm test`
 | 1 | Cross-vendor PR panel (OpenAI + Gemini) in **shadow**, aggregation + round caps live | done ✓ (runs stubbed; add `OPENAI_API_KEY`/`GEMINI_API_KEY` for real reviews) |
 | 2 | Binding review seats, autofix loop, merge-gate bot with trailer preservation | **built dormant** — all plumbing exists behind `enforcement.mode: shadow`; flip is config + keys + calibration ([ADR-003](docs/adr/ADR-003-phase-2-binding-ready-dormant.md)) |
 | 3 | Triage, post-merge verifier, cost ledger + verified pricing, janitor cron | — |
-| 4 | Fleet features: concurrent issues, nightly batches, portfolio report | optional |
+| 4 | Fleet features: concurrent issues, nightly batches, portfolio report | in progress — **dispatcher** (concurrency-capped, drain + overlap holds) and **domain gate contract** (`gates.required[]`) built; both report-only ([ADR-004](docs/adr/ADR-004-dispatcher-and-gate-contract.md)) |
+
+The **domain gate contract** (`.agents/policy.yml` → `gates.required[]`, resolved
+by `gate-check.mjs`) is the reusability seam: the generic engine reads a declared
+list of CI check names and verifies each is green on the head SHA — it never
+learns what a gate *does*. A consumer repo supplies the gate *implementations*
+(`playwright-smoke`, `supabase-safety`, `lighthouse`, …) and lists them in policy;
+no engine-core change. The **dispatcher** (`dispatch.mjs`, scheduled by
+`a0-dispatch.yml`) is the consumer that runs the queued backlog in parallel under
+`concurrency.max_parallel`, holding follow-ups whose files overlap an in-flight
+parent PR and draining held backlog oldest-first. Both ship report-only; see
+[ADR-004](docs/adr/ADR-004-dispatcher-and-gate-contract.md).
 
 Every new AI seat ships in **shadow** mode and flips to **binding** only after
 5–10 PRs of human-reviewed verdicts (design §9).

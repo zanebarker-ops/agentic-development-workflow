@@ -1,5 +1,7 @@
 [
+  { "name": "agent:found", "color": "FEF2C0", "description": "Discovered work not yet dispatched — the dispatcher drains these oldest-first into agent:queued as slots free (integration plan §1.1)" },
   { "name": "agent:queued", "color": "FBCA04", "description": "Queued for the planner — applying this starts the pipeline (human/triage-applied)" },
+  { "name": "agent:held", "color": "D4C5F9", "description": "Ready but held by the dispatcher — overlaps an in-flight parent PR's diff, or a cascade-depth hold (integration plan §1.1)" },
   { "name": "agent:planning", "color": "1D76DB", "description": "Planner session in progress (workflow-managed)" },
   { "name": "plan:review", "color": "5319E7", "description": "Plan posted; awaiting panel/human review" },
   { "name": "plan:approved", "color": "0E8A16", "description": "Plan approved — triggers execution (human-applied)" },

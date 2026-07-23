@@ -77,23 +77,31 @@ gh api "repos/$GH_REPO/commits/$SHA/check-runs" --paginate \
   | jq -s '.' > "$WORK/checks.json" 2>/dev/null || true
 jq -e 'type == "array"' "$WORK/checks.json" >/dev/null 2>&1 || echo '[]' > "$WORK/checks.json"
 
-# Required checks: branch protection is the source of truth. If it is
-# unreadable (no admin scope), fall back to $REQUIRED_CHECKS or empty and warn —
-# never silently treat "couldn't check" as "all green".
-CHECKS_SOURCE="branch-protection"
-REQ_CHECKS_JSON="$(gh api "repos/$GH_REPO/branches/main/protection/required_status_checks" \
-  --jq '([.contexts[]?] + [.checks[]?.context]) | unique' 2>/dev/null || true)"
-if [ -z "$REQ_CHECKS_JSON" ] || [ "$REQ_CHECKS_JSON" = "null" ]; then
-  if [ -n "${REQUIRED_CHECKS:-}" ]; then
-    REQ_CHECKS_JSON="$(jq -R 'split(",")' <<<"$REQUIRED_CHECKS")"
-    CHECKS_SOURCE="REQUIRED_CHECKS fallback"
-  else
-    # P1-4: neither branch protection nor REQUIRED_CHECKS is readable. In a real
-    # (binding) run this is a BLOCK, decided below — "couldn't verify" must not
-    # merge. Report-only runs keep the loud NOTICE and proceed vacuously.
-    echo "merge-gate: NOTICE — branch protection required-checks unreadable and REQUIRED_CHECKS unset; check verification is vacuous this run." >&2
-    CHECKS_SOURCE="UNKNOWN (blocking)"
-    REQ_CHECKS_JSON='[]'
+# Required checks — the domain gate contract (integration plan §1.3, §4.2) layered
+# on the P1-4 "couldn't verify => BLOCK in binding" rule. The DECLARED list in
+# policy.gates.required is the source of truth: gate-check.mjs resolves it and the
+# engine verifies each name is green on the head SHA; it never learns what a gate
+# does. Fallbacks preserve prior behavior when the list is undeclared: branch
+# protection, then $REQUIRED_CHECKS, then UNKNOWN — never silently treat
+# "couldn't check" as "all green". CHECKS_SOURCE drives the binding BLOCK below.
+CHECKS_SOURCE="policy.gates.required"
+REQ_CHECKS_JSON="$(node "$SCRIPT_DIR/gate-check.mjs" list 2>/dev/null || echo '[]')"
+if ! jq -e 'type == "array" and length > 0' <<<"$REQ_CHECKS_JSON" >/dev/null 2>&1; then
+  CHECKS_SOURCE="branch-protection"
+  REQ_CHECKS_JSON="$(gh api "repos/$GH_REPO/branches/main/protection/required_status_checks" \
+    --jq '([.contexts[]?] + [.checks[]?.context]) | unique' 2>/dev/null || true)"
+  if [ -z "$REQ_CHECKS_JSON" ] || [ "$REQ_CHECKS_JSON" = "null" ]; then
+    if [ -n "${REQUIRED_CHECKS:-}" ]; then
+      REQ_CHECKS_JSON="$(jq -R 'split(",")' <<<"$REQUIRED_CHECKS")"
+      CHECKS_SOURCE="REQUIRED_CHECKS fallback"
+    else
+      # P1-4: no declared gates, no branch protection, no REQUIRED_CHECKS. In a
+      # real (binding) run this is a BLOCK, decided below — "couldn't verify"
+      # must not merge. Report-only runs keep the loud NOTICE and proceed vacuously.
+      echo "merge-gate: NOTICE — policy.gates.required undeclared, branch protection required-checks unreadable, and REQUIRED_CHECKS unset; check verification is vacuous this run." >&2
+      CHECKS_SOURCE="UNKNOWN (blocking)"
+      REQ_CHECKS_JSON='[]'
+    fi
   fi
 fi
 

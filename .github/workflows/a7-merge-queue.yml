@@ -1,0 +1,205 @@
+# MERGE QUEUE (integration plan §1.2) — makes parallel merges SAFE. The engine
+# has a per-PR merge GATE (a6/merge-gate.sh) but no QUEUE across concurrent green
+# PRs. Without one, N branches each green against an OLD base merge blindly and
+# silently clobber each other (the ADR-#62 failure). This serializes them.
+#
+# This workflow only GATHERS PR state and ENACTS the decision made by the
+# deterministic core, merge-queue.mjs. Every rule that could race or clobber
+# (serialize order, rebase-if-behind, re-verify, requeue-on-conflict) lives in
+# that unit-tested module — never here, never in a prompt.
+#
+# The single-flight `concurrency:` group below IS the serializer: at most one
+# tick acts on the front of the queue at a time.
+#
+# BUILD-NOW / FLIP-LATER (mirrors a0-dispatch / a6-merge-gate). Read from
+# policy.merge_queue.mode:
+#   * shadow  (default): posts the serialize PLAN to the run summary and changes
+#             NOTHING. Safe to schedule immediately — it shows exactly what the
+#             queue would do to the front PR. Watch it for 5-10 ticks.
+#   * binding: enacts the front action — REBASE via update-branch (never
+#             force-push), MERGE by handing the PR to merge-gate.sh (the single
+#             choke point, so trailer-preserving squash is never duplicated), and
+#             REQUEUE/BLOCK by labelling merge:blocked + commenting (never silent).
+#             merge-gate.sh itself re-checks enforcement.mode, so a real merge
+#             needs BOTH flags binding — defense in depth.
+#
+# Hardening (design §13): minimal permissions; PR facts reach the shell only as
+# data via gh/jq, never `${{ }}` interpolation.
+name: a7-merge-queue
+
+on:
+  schedule:
+    - cron: "*/15 * * * *" # the queue depth, not the cadence, bounds throughput
+  workflow_dispatch: {}
+
+permissions:
+  contents: write # binding: update-branch (rebase) + merge-gate squash-merge; shadow reads only
+  pull-requests: write # binding: labels/comments on held PRs; shadow reads only
+  checks: read # read the head SHA's gate check-runs
+  actions: write # binding: dispatch ci.yml for the post-merge smoke
+
+concurrency:
+  group: a7-merge-queue # single-flight: this IS the serializer — one tick at a time
+  cancel-in-progress: false
+
+jobs:
+  merge-queue:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # Merge-bot identity if provisioned (flip prerequisite), else GITHUB_TOKEN
+      # which cannot merge protected main — so a mis-flip fails loudly, not silently.
+      GH_TOKEN: ${{ secrets.MERGE_BOT_TOKEN || secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      REPO_OWNER: ${{ github.repository_owner }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+
+      - name: Read merge-queue config
+        id: cfg
+        run: |
+          {
+            echo "mode=$(node .agents/scripts/policy-get.mjs merge_queue.mode 2>/dev/null || echo shadow)"
+            echo "base=$(node .agents/scripts/policy-get.mjs merge_queue.base_branch 2>/dev/null || echo main)"
+            echo "smoke=$(node .agents/scripts/policy-get.mjs merge_queue.post_merge_smoke 2>/dev/null || echo true)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Gather the queue as data (open non-draft PRs to base)
+        id: order
+        env:
+          BASE: ${{ steps.cfg.outputs.base }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/mq
+          # Queue membership = open, non-draft PRs targeting the base. enqueuedAt
+          # uses the PR's createdAt as a stable FIFO proxy (a binding rewire can
+          # drive it from a merge:queued label event later).
+          gh pr list --base "$BASE" --state open --limit 200 \
+            --json number,createdAt,isDraft 2>/dev/null \
+            | jq '[.[] | select(.isDraft | not) | {number, enqueuedAt: .createdAt}]' \
+            > /tmp/mq/queue.json || echo '[]' > /tmp/mq/queue.json
+          jq -e 'type == "array"' /tmp/mq/queue.json >/dev/null 2>&1 || echo '[]' > /tmp/mq/queue.json
+
+          node .agents/scripts/merge-queue.mjs order --input /tmp/mq/queue.json \
+            --out /tmp/mq/order.json | tee /tmp/mq/order.txt
+          FRONT="$(jq -r '.front // empty' /tmp/mq/order.json)"
+          echo "front=${FRONT}" >> "$GITHUB_OUTPUT"
+
+      - name: Gather the front PR's state as data
+        if: steps.order.outputs.front != ''
+        env:
+          BASE: ${{ steps.cfg.outputs.base }}
+          FRONT: ${{ steps.order.outputs.front }}
+        run: |
+          set -euo pipefail
+          gh pr view "$FRONT" \
+            --json number,state,isDraft,mergeable,headRefName,headRefOid,baseRefName \
+            > /tmp/mq/front.json
+          SHA="$(jq -r '.headRefOid' /tmp/mq/front.json)"
+          HEAD_BRANCH="$(jq -r '.headRefName' /tmp/mq/front.json)"
+
+          # Behind-base = commits on base the head does not yet have. compare
+          # base...head reports behind_by; any positive value => rebase needed.
+          BEHIND="$(gh api "repos/${GH_REPO}/compare/${BASE}...${HEAD_BRANCH}" --jq '.behind_by' 2>/dev/null || echo 0)"
+          case "$BEHIND" in (*[!0-9]*|"") BEHIND=0 ;; esac
+          IS_BEHIND=false
+          [ "$BEHIND" -gt 0 ] && IS_BEHIND=true
+
+          # Gate check-runs on the head SHA (same gather as merge-gate.sh). A failed
+          # gather must yield a valid empty array, never non-array JSON.
+          gh api "repos/${GH_REPO}/commits/${SHA}/check-runs" --paginate \
+            --jq '.check_runs[] | {name: .name, conclusion: .conclusion}' 2>/dev/null \
+            | jq -s '.' > /tmp/mq/checks.json 2>/dev/null || true
+          jq -e 'type == "array"' /tmp/mq/checks.json >/dev/null 2>&1 || echo '[]' > /tmp/mq/checks.json
+
+          jq -n --slurpfile f /tmp/mq/front.json --argjson behind "$IS_BEHIND" '{
+            number: $f[0].number,
+            state: $f[0].state,
+            isDraft: $f[0].isDraft,
+            mergeable: ($f[0].mergeable // "UNKNOWN"),
+            isBehindBase: $behind,
+            headSha: $f[0].headRefOid
+          }' > /tmp/mq/pr.json
+          echo "Front PR state:"; cat /tmp/mq/pr.json
+
+      - name: Decide the front action (deterministic)
+        if: steps.order.outputs.front != ''
+        run: |
+          node .agents/scripts/merge-queue.mjs decide \
+            --pr /tmp/mq/pr.json --checks /tmp/mq/checks.json \
+            --out /tmp/mq/decision.json | tee /tmp/mq/decision.txt
+
+      - name: Publish the queue plan to the run summary
+        env:
+          MODE: ${{ steps.cfg.outputs.mode }}
+          BASE: ${{ steps.cfg.outputs.base }}
+        run: |
+          {
+            if [ "$MODE" = "binding" ]; then
+              echo "## 🚦 Merge queue — **BINDING** (base \`${BASE}\`)"
+              echo "_Enforcing: the front action below is enacted._"
+            else
+              echo "## 🚦 Merge queue — **SHADOW (report-only; nothing enacted)** (base \`${BASE}\`)"
+              echo "_Advisory: what the serializing queue would do to the front PR. Flip \`merge_queue.mode\` to binding to enact._"
+            fi
+            echo
+            echo '```'
+            cat /tmp/mq/order.txt
+            echo
+            cat /tmp/mq/decision.txt 2>/dev/null || echo "(queue empty — nothing to decide)"
+            echo '```'
+            echo
+            echo "_[Workflow run](${RUN_URL})._"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Enact the front action (binding only)
+        if: steps.cfg.outputs.mode == 'binding' && steps.order.outputs.front != ''
+        env:
+          BASE: ${{ steps.cfg.outputs.base }}
+          SMOKE: ${{ steps.cfg.outputs.smoke }}
+          FRONT: ${{ steps.order.outputs.front }}
+        run: |
+          set -euo pipefail
+          ACTION="$(jq -r '.action' /tmp/mq/decision.json)"
+          REASON="$(jq -r '.reason' /tmp/mq/decision.json)"
+          case "$ACTION" in
+            MERGE)
+              # Single choke point: merge-gate.sh re-verifies trailers + gates and
+              # squash-merges PRESERVING every Reviewed-By trailer. It self-checks
+              # enforcement.mode, so it only merges when that is also binding.
+              bash .agents/scripts/merge-gate.sh --pr "$FRONT" --execute || true
+              if [ "$SMOKE" = "true" ]; then
+                # Post-merge integration smoke: re-run the declared gates on the base
+                # to catch SEMANTIC conflicts — two PRs each green that break together.
+                gh workflow run ci.yml --ref "$BASE" || true
+              fi
+              ;;
+            REBASE)
+              # Bring the latest base into the head (merge-based update — NEVER a
+              # force-push). The push re-triggers CI, re-verifying gates on the
+              # rebased head before the next tick considers it for MERGE.
+              gh pr update-branch "$FRONT" || true
+              ;;
+            REQUEUE|BLOCK)
+              # Conflict needing a manual rebase, or a gate genuinely failed. The
+              # queue never force-merges or force-pushes — escalate, never silent.
+              gh pr edit "$FRONT" --add-label "merge:blocked" || true
+              printf '@%s 🛑 **Merge queue held PR #%s** — %s\n\nThe queue never force-merges or force-pushes; a human is needed. Run: %s\n' \
+                "$REPO_OWNER" "$FRONT" "$REASON" "$RUN_URL" > /tmp/mq/blocked.md
+              gh pr comment "$FRONT" --body-file /tmp/mq/blocked.md || true
+              ;;
+            *)
+              echo "merge-queue: action ${ACTION} — nothing to enact this tick."
+              ;;
+          esac
+
+      - name: Escalate on infrastructure failure (never silent, §13)
+        if: failure()
+        run: |
+          echo "::warning::a7-merge-queue errored (infrastructure, not a queue verdict). Run: ${RUN_URL}"

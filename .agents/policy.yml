@@ -76,6 +76,27 @@ drain:
                                      # parent merges (deterministic file-set check)
 
 # ----------------------------------------------------------------------------
+# Merge queue (integration plan §1.2) — makes parallel merges SAFE. The engine
+# has a per-PR merge GATE but no QUEUE across concurrent green PRs; without one,
+# N branches each green against an OLD base merge blindly and clobber each other.
+# The driver (a7-merge-queue.yml) gathers PR state; merge-queue.mjs decides the
+# ONE action for the PR at the front each tick (order -> rebase-if-behind ->
+# re-verify gates.required[] -> hand to the merge gate -> requeue on conflict).
+# The MERGE action routes through merge-gate.sh, so trailer-preserving squash is
+# never duplicated or regressed. Ships REPORT-ONLY (shadow) — see the workflow.
+merge_queue:
+  mode: shadow                       # shadow = a7 reports the serialize plan and
+                                     # changes nothing; binding = it rebases the
+                                     # front PR and hands it to the merge gate.
+                                     # (binding also needs enforcement.mode=binding,
+                                     # which merge-gate.sh re-checks — two flags.)
+  base_branch: main                  # protected branch PRs merge into; queue
+                                     # membership = open non-draft PRs to this base
+  post_merge_smoke: true             # after a merge, re-run gates.required[] on the
+                                     # base to catch SEMANTIC conflicts (two PRs each
+                                     # green that break together, §1.2)
+
+# ----------------------------------------------------------------------------
 # Discovery router (discovery-router engine spec §7). While the worker implements
 # one approved plan it notices other problems; the router turns each into a
 # DETERMINISTIC routing decision so scope never creeps and nothing is lost. The

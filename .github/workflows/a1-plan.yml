@@ -24,13 +24,62 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  plan:
+  # /replan safety guard (P0-1). A /replan comment can arrive at any pipeline
+  # state, but the planner commit step force-pushes agent/issue-N back to
+  # main + plan file. If execution has already pushed implementation commits
+  # (agent:executing / pr:*), that force-push would destroy the implementation
+  # and gut the open PR. Refuse the replan here — before any label move or
+  # planner run — and exit cleanly (neutral success, no agent:blocked, no push).
+  # Label triggers (agent:queued) are always pre-execution and always proceed.
+  guard:
     if: >
       (github.event_name == 'issues' && github.event.label.name == 'agent:queued')
       || (github.event_name == 'issue_comment'
           && !github.event.issue.pull_request
           && startsWith(github.event.comment.body, '/replan')
           && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      proceed: ${{ steps.check.outputs.proceed }}
+    env:
+      ISSUE_NUMBER: ${{ github.event.issue.number }}
+      EVENT_NAME: ${{ github.event_name }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Guard — replan only allowed pre-execution
+        id: check
+        run: |
+          # Label triggers (agent:queued) are inherently pre-execution.
+          if [ "$EVENT_NAME" != "issue_comment" ]; then
+            echo "proceed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # /replan path: refuse once execution has begun (labels are the state
+          # machine — GitHub is the source of truth, design §2).
+          LOCKED=$(gh issue view "$ISSUE_NUMBER" --json labels \
+            --jq '[.labels[].name]
+                  | any(. == "agent:executing" or . == "pr:open" or . == "pr:review"
+                        or . == "pr:fixing" or . == "pr:approved")')
+          if [ "$LOCKED" = "true" ]; then
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "🚫 **Too late to /replan.** This issue has already entered execution (a draft PR and/or the fix loop exists). Replanning regenerates \`agent/issue-${ISSUE_NUMBER}\` from \`main\` + the plan file and would **destroy the implementation and gut the open PR**."
+              echo
+              echo "Replanning is only allowed while the issue is in \`plan:review\` or \`agent:blocked\` (pre-execution). To change direction now, close the PR and reset the branch by hand, or file a follow-up issue."
+              echo
+              echo "_No changes were made._ [Workflow run](${RUN_URL})"
+            } > /tmp/too-late.md
+            gh issue comment "$ISSUE_NUMBER" --body-file /tmp/too-late.md || true
+            exit 0
+          fi
+          echo "proceed=true" >> "$GITHUB_OUTPUT"
+
+  plan:
+    needs: guard
+    if: needs.guard.outputs.proceed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -107,6 +156,16 @@ jobs:
           BRANCH="agent/issue-${ISSUE_NUMBER}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Belt-and-braces (P0-1): never force-push over real implementation
+          # work. If the remote branch already carries commits beyond origin/main
+          # other than plans/**, a force-push here would destroy them — refuse and
+          # escalate (a human asked for a replan that would delete work).
+          if git fetch origin "$BRANCH" 2>/dev/null; then
+            if ! git diff --quiet "origin/main...origin/${BRANCH}" -- ':!plans'; then
+              echo "::error::refusing to force-push ${BRANCH}: it carries non-plan commits beyond origin/main (implementation work). Replan is only safe pre-execution."
+              exit 1
+            fi
+          fi
           git checkout -B "$BRANCH"
           git add "$PLAN"
           if git diff --cached --quiet; then
@@ -124,10 +183,20 @@ jobs:
           BRANCH="agent/issue-${ISSUE_NUMBER}"
           PLAN="plans/issue-${ISSUE_NUMBER}.md"
           PLAN_URL="${GITHUB_SERVER_URL}/${GH_REPO}/blob/${BRANCH}/${PLAN}"
+          # GitHub caps comment bodies at 65,536 chars (P3-1). Post at most ~60k
+          # of the plan and link the committed file when truncated, so a long
+          # plan can never fail this step. The full plan is always the committed
+          # file on the branch.
+          PLAN_BYTES=$(wc -c < "$PLAN")
           {
             echo "## 📋 Plan for #${ISSUE_NUMBER}"
             echo
-            cat "$PLAN"
+            head -c 60000 "$PLAN"
+            echo
+            if [ "$PLAN_BYTES" -gt 60000 ]; then
+              echo
+              echo "_(truncated — full plan committed at [${PLAN}](${PLAN_URL}))_"
+            fi
             echo
             echo "---"
             echo "_Seat: planner · Vendor: anthropic · Model: ${MODEL} · Committed: [${PLAN}](${PLAN_URL}) · [Workflow run](${RUN_URL})_"

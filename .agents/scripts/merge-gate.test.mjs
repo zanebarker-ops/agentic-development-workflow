@@ -56,6 +56,36 @@ test("verifyTrailers with no requirements passes vacuously", () => {
   assert.equal(verifyTrailers({ commitMessages: [], required: [] }).ok, true);
 });
 
+test("verifyTrailers is satisfied by extraTrailers (merge-time panel approvals)", () => {
+  // Panel approvals never appear on commits — they arrive as extraTrailers.
+  const r = verifyTrailers({
+    commitMessages: ["feat: x\n\nReviewed-By: security-auditor"],
+    required: ["Reviewed-By: security-auditor", "Reviewed-By: openai/review-correctness"],
+    extraTrailers: ["Reviewed-By: openai/review-correctness"],
+  });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.missing, []);
+});
+
+test("verifyTrailers: a required panel trailer absent from BOTH sources blocks", () => {
+  const r = verifyTrailers({
+    commitMessages: ["feat: x\n\nReviewed-By: security-auditor"],
+    required: ["Reviewed-By: security-auditor", "Reviewed-By: google/review-security"],
+    extraTrailers: ["Reviewed-By: openai/review-correctness"], // wrong seat
+  });
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.missing, ["Reviewed-By: google/review-security"]);
+});
+
+test("verifyTrailers normalizes extraTrailers spacing before matching", () => {
+  const r = verifyTrailers({
+    commitMessages: [],
+    required: ["Reviewed-By: openai/review-correctness"],
+    extraTrailers: ["  Reviewed-By:   openai/review-correctness  "],
+  });
+  assert.equal(r.ok, true);
+});
+
 test("checksSatisfied: all green passes", () => {
   const r = checksSatisfied({
     checkRuns: [
@@ -137,6 +167,61 @@ test("evaluate: green + all trailers -> ok, squash body carries trailers", () =>
   assert.equal(r.ok, true);
   assert.deepEqual(r.reasons, []);
   assert.match(r.squashBody, /Reviewed-By: security-auditor/);
+});
+
+test("evaluate: specialist trailers on commits + panel trailers via extraTrailers -> ok", () => {
+  // P1 acceptance (a): the two binding seats approved (openai/review-correctness,
+  // google/review-security) delivered as extraTrailers; the three specialist
+  // trailers are on the commit. Gate passes and the squash body carries all five.
+  const r = evaluate({
+    summary: "Closes #7",
+    commits: [
+      "feat: x\n\nReviewed-By: security-auditor\nReviewed-By: bug-finder\nReviewed-By: code-reviewer",
+    ],
+    checkRuns: [{ name: "checks", conclusion: "success" }],
+    requiredTrailers: [
+      "Reviewed-By: security-auditor",
+      "Reviewed-By: bug-finder",
+      "Reviewed-By: code-reviewer",
+      "Reviewed-By: openai/review-correctness",
+      "Reviewed-By: google/review-security",
+    ],
+    requiredChecks: ["checks"],
+    extraTrailers: [
+      "Reviewed-By: openai/review-correctness",
+      "Reviewed-By: google/review-security",
+    ],
+  });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.reasons, []);
+  for (const t of [
+    "Reviewed-By: bug-finder",
+    "Reviewed-By: code-reviewer",
+    "Reviewed-By: google/review-security",
+    "Reviewed-By: openai/review-correctness",
+    "Reviewed-By: security-auditor",
+  ]) {
+    assert.ok(r.squashBody.includes(t), `squash body missing ${t}`);
+  }
+});
+
+test("evaluate: fallback-vendor panel approval satisfies the seat requirement", () => {
+  // P1 acceptance (c): review-security ran on its fallback vendor (openai), so
+  // the required trailer names openai — and the matching extraTrailer satisfies it.
+  const r = evaluate({
+    summary: "Closes #7",
+    commits: ["feat: x\n\nReviewed-By: security-auditor\nReviewed-By: bug-finder\nReviewed-By: code-reviewer"],
+    checkRuns: [{ name: "checks", conclusion: "success" }],
+    requiredTrailers: [
+      "Reviewed-By: security-auditor",
+      "Reviewed-By: bug-finder",
+      "Reviewed-By: code-reviewer",
+      "Reviewed-By: openai/review-security",
+    ],
+    requiredChecks: ["checks"],
+    extraTrailers: ["Reviewed-By: openai/review-security"],
+  });
+  assert.equal(r.ok, true);
 });
 
 test("evaluate degrades (never throws) when a gather returns null/undefined", () => {

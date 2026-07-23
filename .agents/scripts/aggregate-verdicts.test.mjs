@@ -104,6 +104,63 @@ test("2+ seats raising the same suggestion -> auto_apply", () => {
   assert.deepEqual(r.auto_apply[0].seats, ["review-correctness", "review-quality"]);
 });
 
+test("approved_trailers: one per binding APPROVE, naming the actual vendor", () => {
+  const r = aggregate({
+    bindingSeats: BINDING,
+    workerVendor: "anthropic",
+    verdicts: [
+      wrap(verdict({ seat: "review-correctness", vendor: "openai" })),
+      wrap(verdict({ seat: "review-security", vendor: "google" })),
+    ],
+  });
+  assert.equal(r.decision, "APPROVE");
+  assert.deepEqual(r.approved_trailers, [
+    "Reviewed-By: google/review-security",
+    "Reviewed-By: openai/review-correctness",
+  ]);
+});
+
+test("approved_trailers uses the fallback vendor that actually ran the seat", () => {
+  // review-security prefers google but ran on openai (only OPENAI_API_KEY set).
+  const r = aggregate({
+    bindingSeats: BINDING,
+    workerVendor: "anthropic",
+    verdicts: [
+      wrap(verdict({ seat: "review-correctness", vendor: "openai" })),
+      wrap(verdict({ seat: "review-security", vendor: "openai" })),
+    ],
+  });
+  assert.ok(r.approved_trailers.includes("Reviewed-By: openai/review-security"));
+});
+
+test("approved_trailers omits REDO, FAILED, and worker-vendor seats", () => {
+  const r = aggregate({
+    bindingSeats: BINDING,
+    workerVendor: "anthropic",
+    verdicts: [
+      // binding APPROVE -> trailer
+      wrap(verdict({ seat: "review-correctness", vendor: "openai" })),
+      // binding REDO -> no trailer
+      wrap(verdict({ seat: "review-security", vendor: "google", verdict: "REDO", severity: "P1",
+        findings: [{ file: "a.ts", line: 1, issue: "bug", severity: "P1" }] })),
+      // worker-vendor APPROVE -> ignored, no trailer
+      wrap(verdict({ seat: "review-correctness", vendor: "anthropic" })),
+      // invalid -> FAILED, no trailer
+      wrap({ seat: "review-security", vendor: "openai", verdict: "APPROVE" }),
+    ],
+  });
+  assert.deepEqual(r.approved_trailers, ["Reviewed-By: openai/review-correctness"]);
+});
+
+test("approved_trailers is empty when no binding seat approves", () => {
+  const r = aggregate({
+    bindingSeats: BINDING,
+    workerVendor: "anthropic",
+    verdicts: [wrap(verdict({ vendor: "anthropic" }))],
+  });
+  assert.deepEqual(r.approved_trailers, []);
+});
+
 test("normalizeSuggestion folds case/punctuation/whitespace", () => {
   assert.equal(
     normalizeSuggestion("  Missing NULL-check,   on user input! "),

@@ -37,12 +37,26 @@ checklist, and [§ Roadmap](#roadmap).
    in **shadow**: reviewer seats from other vendors post an **advisory** verdict
    table on the PR — non-blocking, no labels move. With no vendor key it runs
    via a deterministic **stub**; a real `OPENAI_API_KEY`/`GEMINI_API_KEY` turns
-   it into a genuine review with no code change.
-6. `a6-merge-gate.yml` (Phase 2, **report-only in shadow**) posts a
-   `WOULD MERGE / WOULD BLOCK` comment showing the trailer/check status the gate
-   will require once flipped. You review and **merge the PR manually** — the
+   it into a genuine review with no code change. The comment also carries a
+   machine-readable **`<!-- panel-result -->`** block — the decision, P1 count,
+   the reviewed head SHA, and the exact `Reviewed-By: <vendor>/<seat>` trailers
+   the binding seats approved. That block is how a panel approval reaches the
+   merge gate once flipped (panel approvals are merge-time additions, not commit
+   trailers — design §7).
+6. `a6-merge-gate.yml` (Phase 2, **report-only in shadow**) is dispatched
+   automatically by a4 on a panel **APPROVE** (the stub seats approve in shadow),
+   so **every PR** gets a `WOULD MERGE / WOULD BLOCK` comment showing the
+   trailer/check status the gate will require once flipped (including the
+   `Required checks source:` line and, for a draft PR, a note that binding mode
+   would mark it ready first). You review and **merge the PR manually** — the
    binding panel, the round-capped autofix loop (`a5-autofix.yml`), and the real
-   merge gate stay dormant until `enforcement.mode` flips to `binding`.
+   merge gate stay dormant until `enforcement.mode` flips to `binding`. **Once
+   binding:** that same APPROVE→a6 dispatch performs the merge — the gate reads
+   the `<!-- panel-result -->` block (honored only when its head SHA matches the
+   PR's current head), verifies the required trailers and CI checks, then
+   `gh pr ready`s the draft and squash-merges under the merge-bot identity,
+   preserving every trailer. A **REDO** hands the PR to the autofix loop instead
+   (that dispatch stays binding-gated).
 
 Every failure, ambiguity, or exhausted cap lands on **`agent:blocked`** with a
 mention to the owner — never silence.
@@ -108,10 +122,19 @@ back to a deterministic stub. Add a real key (and set `PANEL_STUB: "0"` in
 3. Run the **setup-labels** workflow (Actions tab → setup-labels → Run
    workflow) to sync the label set from `.github/labels.json`.
 4. Configure branch protection on `main` (Settings → Branches): require the
-   `ci.yml` checks (they attach to the branch SHA via the dispatched run — see
-   [ADR-001](docs/adr/ADR-001-agentic-workflow.md) §11), disallow direct
-   pushes. Do this **before** merging agent PRs.
+   three `ci.yml` checks by their **job** names — `checks`, `workflow-lint`,
+   and `secret-scan` (branch protection matches the job name; keep these in sync
+   with `a6`'s `REQUIRED_CHECKS` env). They attach to the branch SHA via the
+   dispatched run — see [ADR-001](docs/adr/ADR-001-agentic-workflow.md) §11.
+   Disallow direct pushes. Do this **before** merging agent PRs.
 5. Open an issue describing a small change and label it `agent:queued`.
+
+> **gitleaks license note.** `ci.yml`'s `secret-scan` job uses
+> `gitleaks/gitleaks-action@v2`, which requires a `GITLEAKS_LICENSE` secret when
+> the repository owner is a GitHub **organization** (it is free for personal
+> accounts). Without it the `secret-scan` job fails — and if you made
+> `secret-scan` a required check (step 4), that failure blocks every PR. Add the
+> license secret before requiring the check on org-owned repos.
 
 ## Repository layout
 

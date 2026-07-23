@@ -60,6 +60,17 @@ export function advanceState(prev, { p1_count, head_sha }) {
   };
 }
 
+// Dedup guard (§5): a round must not be spent on a diff already reviewed. The
+// head SHA identifies the diff, so an unchanged head since the last recorded
+// round means "same diff — do not advance". A first round (prev null) or a head
+// we cannot compare (no head supplied) advances. Pure and testable; the workflow
+// branches on the `same-head` CLI below rather than re-deriving this in shell.
+export function shouldAdvance(prev, head_sha) {
+  if (prev === null || prev === undefined) return true;
+  if (!head_sha) return true;
+  return prev.head_sha !== head_sha;
+}
+
 export function renderStateComment(state) {
   const json = JSON.stringify(
     { round: state.round, rounds_since_p1: state.rounds_since_p1, head_sha: state.head_sha ?? null },
@@ -113,7 +124,26 @@ function main(argv) {
     process.stdout.write(renderStateComment(next));
     return;
   }
-  console.error("usage: autofix-state.mjs (parse | advance --p1 N --head SHA [--prev-file F])");
+  if (cmd === "same-head") {
+    let head = null;
+    let prevFile = null;
+    for (let i = 1; i < argv.length; i++) {
+      if (argv[i] === "--head") head = argv[++i];
+      else if (argv[i] === "--prev-file") prevFile = argv[++i];
+      else { console.error(`autofix-state: unknown arg ${argv[i]}`); process.exit(1); }
+    }
+    if (!head) {
+      console.error("autofix-state same-head: --head SHA is required");
+      process.exit(1);
+    }
+    const prevText = prevFile ? readFileSync(prevFile, "utf8") : readStdin();
+    // Prints "true" when the head is UNCHANGED since the last round (i.e. a fresh
+    // round should NOT be spent); "false" otherwise. The workflow branches on it.
+    const same = !shouldAdvance(parseState(prevText), head);
+    process.stdout.write(same ? "true\n" : "false\n");
+    return;
+  }
+  console.error("usage: autofix-state.mjs (parse | advance --p1 N --head SHA [--prev-file F] | same-head --head SHA [--prev-file F])");
   process.exit(1);
 }
 

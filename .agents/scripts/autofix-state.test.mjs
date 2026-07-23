@@ -1,11 +1,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
 import {
   STATE_MARKER,
   parseState,
   advanceState,
   renderStateComment,
+  shouldAdvance,
 } from "./autofix-state.mjs";
+
+const CLI = join(dirname(fileURLToPath(import.meta.url)), "autofix-state.mjs");
 
 test("parseState returns null for a non-state comment", () => {
   assert.equal(parseState("just a normal comment"), null);
@@ -67,4 +73,43 @@ test("advanceState rejects a non-integer p1_count", () => {
 test("render -> parse round-trips", () => {
   const state = { round: 7, rounds_since_p1: 5, head_sha: "deadbeef" };
   assert.deepEqual(parseState(renderStateComment(state)), state);
+});
+
+test("shouldAdvance: unchanged head does not advance; changed head does", () => {
+  const prev = { round: 2, rounds_since_p1: 1, head_sha: "abc" };
+  assert.equal(shouldAdvance(prev, "abc"), false); // same diff -> no round spent
+  assert.equal(shouldAdvance(prev, "def"), true); // new diff -> advance
+});
+
+test("shouldAdvance: no prior state or no head supplied advances", () => {
+  assert.equal(shouldAdvance(null, "abc"), true); // first round
+  assert.equal(shouldAdvance({ round: 1, rounds_since_p1: 0, head_sha: "abc" }, null), true);
+});
+
+function sameHead(head, prevBody) {
+  const res = spawnSync("node", [CLI, "same-head", "--head", head], {
+    input: prevBody ?? "",
+    encoding: "utf8",
+  });
+  assert.equal(res.status, 0, res.stderr);
+  return res.stdout.trim();
+}
+
+test("same-head CLI: matching SHA -> true", () => {
+  const prev = renderStateComment({ round: 2, rounds_since_p1: 1, head_sha: "abc" });
+  assert.equal(sameHead("abc", prev), "true");
+});
+
+test("same-head CLI: different SHA -> false", () => {
+  const prev = renderStateComment({ round: 2, rounds_since_p1: 1, head_sha: "abc" });
+  assert.equal(sameHead("zzz", prev), "false");
+});
+
+test("same-head CLI: no prior state -> false", () => {
+  assert.equal(sameHead("abc", ""), "false");
+});
+
+test("same-head CLI: --head is required (fails loud)", () => {
+  const res = spawnSync("node", [CLI, "same-head"], { input: "", encoding: "utf8" });
+  assert.notEqual(res.status, 0);
 });

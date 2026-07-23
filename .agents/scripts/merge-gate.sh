@@ -47,6 +47,28 @@ gh pr view "$PR" \
   > "$WORK/pr.json"
 SHA="$(jq -r '.headRefOid' "$WORK/pr.json")"
 
+# ---- Panel result: the carrier of binding-seat approvals (design §7) --------
+# The a4 panel records its verdict and the exact `Reviewed-By: <vendor>/<seat>`
+# trailers its binding seats approved in a <!-- panel-result --> block on the PR
+# (panel approvals cannot live on commits — they are merge-time additions). We
+# honor it ONLY if it reviewed the PR's CURRENT head; a stale review must never
+# carry approvals onto new code (failure default, §7). Same gh/jq pattern a5
+# uses for <!-- autofix-state -->.
+gh api "repos/$GH_REPO/issues/$PR/comments" \
+  --jq '[.[] | select(.body | contains("<!-- panel-result -->"))] | last | .body // ""' \
+  > "$WORK/panel-body.txt" 2>/dev/null || : > "$WORK/panel-body.txt"
+PANEL_JSON="$(node "$SCRIPT_DIR/panel-result.mjs" parse --file "$WORK/panel-body.txt" 2>/dev/null || echo null)"
+EXTRA_TRAILERS_JSON='[]'
+PANEL_HEAD="$(jq -r 'if type=="object" then (.head_sha // "") else "" end' <<<"$PANEL_JSON" 2>/dev/null || echo "")"
+if [ "$PANEL_HEAD" = "$SHA" ] && [ -n "$PANEL_HEAD" ]; then
+  EXTRA_TRAILERS_JSON="$(jq -c '.approved_trailers // []' <<<"$PANEL_JSON")"
+elif [ -n "$PANEL_HEAD" ]; then
+  echo "merge-gate: NOTICE — panel result reviewed $PANEL_HEAD but PR head is $SHA (stale); ignoring its approvals." >&2
+  PANEL_JSON='null'
+else
+  PANEL_JSON='null'
+fi
+
 # Check-runs for the head SHA (needs `checks: read`). Ambiguous/missing handled
 # by merge-gate.mjs. A failed gather (perms/403) must yield a valid empty array,
 # never leak an error into the report or emit non-array JSON.
@@ -58,13 +80,19 @@ jq -e 'type == "array"' "$WORK/checks.json" >/dev/null 2>&1 || echo '[]' > "$WOR
 # Required checks: branch protection is the source of truth. If it is
 # unreadable (no admin scope), fall back to $REQUIRED_CHECKS or empty and warn —
 # never silently treat "couldn't check" as "all green".
+CHECKS_SOURCE="branch-protection"
 REQ_CHECKS_JSON="$(gh api "repos/$GH_REPO/branches/main/protection/required_status_checks" \
   --jq '([.contexts[]?] + [.checks[]?.context]) | unique' 2>/dev/null || true)"
 if [ -z "$REQ_CHECKS_JSON" ] || [ "$REQ_CHECKS_JSON" = "null" ]; then
   if [ -n "${REQUIRED_CHECKS:-}" ]; then
     REQ_CHECKS_JSON="$(jq -R 'split(",")' <<<"$REQUIRED_CHECKS")"
+    CHECKS_SOURCE="REQUIRED_CHECKS fallback"
   else
+    # P1-4: neither branch protection nor REQUIRED_CHECKS is readable. In a real
+    # (binding) run this is a BLOCK, decided below — "couldn't verify" must not
+    # merge. Report-only runs keep the loud NOTICE and proceed vacuously.
     echo "merge-gate: NOTICE — branch protection required-checks unreadable and REQUIRED_CHECKS unset; check verification is vacuous this run." >&2
+    CHECKS_SOURCE="UNKNOWN (blocking)"
     REQ_CHECKS_JSON='[]'
   fi
 fi
@@ -77,16 +105,26 @@ REQ_TRAILERS_JSON='["Reviewed-By: security-auditor","Reviewed-By: bug-finder","R
 for seat in review-correctness review-security; do
   mode="$(pget "seats.${seat}.mode" || true)"
   if [ "$mode" = "binding" ]; then
-    vendor="$(pget "seats.${seat}.vendors.0" || echo '?')"
-    REQ_TRAILERS_JSON="$(jq --arg t "Reviewed-By: ${vendor}/${seat}" '. + [$t]' <<<"$REQ_TRAILERS_JSON")"
+    # Prefer the trailer the FRESH panel actually recorded for this seat: its
+    # vendor half may be a fallback vendor (e.g. review-security prefers google
+    # but ran on openai). Absent a fresh approval for the seat, require the
+    # vendors.0 naming — which no source satisfies, so the gate BLOCKS. A binding
+    # seat with no fresh APPROVE must never merge (failure default, §7).
+    seat_trailer="$(jq -r --arg s "$seat" '.[] | select(endswith("/" + $s))' <<<"$EXTRA_TRAILERS_JSON" 2>/dev/null | head -1 || true)"
+    if [ -z "$seat_trailer" ]; then
+      vendor="$(pget "seats.${seat}.vendors.0" || echo '?')"
+      seat_trailer="Reviewed-By: ${vendor}/${seat}"
+    fi
+    REQ_TRAILERS_JSON="$(jq --arg t "$seat_trailer" '. + [$t]' <<<"$REQ_TRAILERS_JSON")"
   fi
 done
 
 # Final guard: --argjson demands valid JSON. If any derivation produced a
 # non-array (empty string, "null", an error), fall back to an empty array so the
 # gate reports rather than crashes.
-jq -e 'type == "array"' <<<"$REQ_CHECKS_JSON"   >/dev/null 2>&1 || REQ_CHECKS_JSON='[]'
-jq -e 'type == "array"' <<<"$REQ_TRAILERS_JSON" >/dev/null 2>&1 || REQ_TRAILERS_JSON='[]'
+jq -e 'type == "array"' <<<"$REQ_CHECKS_JSON"     >/dev/null 2>&1 || REQ_CHECKS_JSON='[]'
+jq -e 'type == "array"' <<<"$REQ_TRAILERS_JSON"   >/dev/null 2>&1 || REQ_TRAILERS_JSON='[]'
+jq -e 'type == "array"' <<<"$EXTRA_TRAILERS_JSON" >/dev/null 2>&1 || EXTRA_TRAILERS_JSON='[]'
 
 # ---- Assemble the gathered.json the pure core reads -------------------------
 jq -n \
@@ -94,13 +132,14 @@ jq -n \
   --slurpfile checks "$WORK/checks.json" \
   --argjson reqChecks "$REQ_CHECKS_JSON" \
   --argjson reqTrailers "$REQ_TRAILERS_JSON" \
+  --argjson extraTrailers "$EXTRA_TRAILERS_JSON" \
   '{
      summary: ($pr[0].body // ""),
      commits: [ $pr[0].commits[] | (.messageHeadline + "\n\n" + (.messageBody // "")) ],
      checkRuns: $checks[0],
      requiredTrailers: $reqTrailers,
      requiredChecks: $reqChecks,
-     extraTrailers: []
+     extraTrailers: $extraTrailers
    }' > "$WORK/gathered.json"
 
 # ---- Decide whether we may actually merge -----------------------------------
@@ -109,6 +148,16 @@ if [ "$EXECUTE" = "1" ] && [ "$ENFORCE" = "binding" ]; then
   DRY=0
 elif [ "$EXECUTE" = "1" ]; then
   echo "merge-gate: --execute requested but enforcement.mode=${ENFORCE} (not binding) — staying report-only. Flip policy to arm real merges." >&2
+fi
+
+# P1-4: surface where the required-checks list came from on every run, so shadow
+# calibration sees it. In a real (binding) run an UNKNOWN source is a hard BLOCK —
+# "couldn't verify CI" must never merge (design §7). Printed to stdout so it lands
+# in the posted report.
+echo "Required checks source: ${CHECKS_SOURCE}"
+if [ "$DRY" = "0" ] && [ "$CHECKS_SOURCE" = "UNKNOWN (blocking)" ]; then
+  echo "merge-gate: BLOCK — required checks unknown (branch protection unreadable and REQUIRED_CHECKS unset)."
+  exit 30
 fi
 
 REPORT_FLAG=()
@@ -128,6 +177,11 @@ if [ -n "${MERGE_GATE_OUT:-}" ]; then cp "$WORK/result.json" "$MERGE_GATE_OUT"; 
 if [ -n "${MERGE_GATE_BODY_OUT:-}" ]; then cp "$WORK/squash-body.txt" "$MERGE_GATE_BODY_OUT"; fi
 
 if [ "$DRY" = "1" ]; then
+  # P1-3: a3 opens PRs as drafts and the gate refuses drafts, so a shadow
+  # "WOULD MERGE" must not imply the PR is mergeable as-is. Say so explicitly.
+  if [ "$(jq -r '.isDraft' "$WORK/pr.json")" = "true" ]; then
+    echo "NOTE: PR is a draft; binding mode would mark it ready (gh pr ready) before merging."
+  fi
   exit 0
 fi
 
@@ -135,6 +189,16 @@ fi
 if [ "$GATE_RC" != "0" ]; then
   echo "merge-gate: gate blocked (rc=$GATE_RC) — not merging." >&2
   exit "$GATE_RC"
+fi
+# P1-3: the gate is the single choke point, so it owns the undraft decision. a3
+# opens draft PRs and nothing else marks them ready; a passing gate does it here
+# (then re-reads pr.json) rather than scattering the decision across workflows.
+if [ "$(jq -r '.isDraft' "$WORK/pr.json")" = "true" ]; then
+  echo "merge-gate: PR #$PR is a draft and the gate passed — marking it ready before merging."
+  gh pr ready "$PR"
+  gh pr view "$PR" \
+    --json number,title,body,headRefName,headRefOid,state,isDraft,commits \
+    > "$WORK/pr.json"
 fi
 STATE="$(jq -r '.state' "$WORK/pr.json")"
 DRAFT="$(jq -r '.isDraft' "$WORK/pr.json")"

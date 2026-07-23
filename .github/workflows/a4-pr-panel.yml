@@ -64,7 +64,7 @@ jobs:
       - name: Gather PR inputs as data files (§13.2 — never interpolated)
         run: |
           mkdir -p /tmp/panel/out
-          gh pr view "$PR" --json number,title,body,headRefName,baseRefName > /tmp/panel/pr.json
+          gh pr view "$PR" --json number,title,body,headRefName,baseRefName,headRefOid > /tmp/panel/pr.json
           gh pr diff "$PR" > /tmp/panel/diff.txt
           # Context = PR title + body, via jq to a file (data, not instructions).
           {
@@ -132,6 +132,15 @@ jobs:
             echo
             echo "_Add \`OPENAI_API_KEY\` / \`GEMINI_API_KEY\` to replace stub seats with real reviews — no code change. [Workflow run](${RUN_URL})._"
           } > /tmp/panel/comment.md
+          # Embed the machine-readable panel result the merge gate reads (design
+          # §7): the decision, P1 count, the exact Reviewed-By trailers the
+          # binding seats approved, and the reviewed head SHA (so a stale review
+          # cannot carry its approvals onto newer commits — failure default).
+          if [ -f /tmp/panel/result.json ]; then
+            HEAD_SHA=$(jq -r '.headRefOid' /tmp/panel/pr.json)
+            node .agents/scripts/panel-result.mjs render \
+              --result /tmp/panel/result.json --head "$HEAD_SHA" >> /tmp/panel/comment.md
+          fi
           gh pr comment "$PR" --body-file /tmp/panel/comment.md
 
       - name: Dispatch autofix on a binding REDO (armed only at the flip)
@@ -149,9 +158,25 @@ jobs:
             echo "a4-panel: enforcement.mode=${MODE} — REDO is advisory; not dispatching autofix."
           fi
 
+      - name: Dispatch merge gate on panel APPROVE (report-only in shadow)
+        if: steps.agg.outputs.decision == 'APPROVE'
+        run: |
+          # Mirrors the REDO→a5 dispatch above (P1-2), but is NOT mode-gated
+          # (P3-1): a6 is report-only in shadow — it just posts the dormant
+          # "WOULD MERGE / WOULD BLOCK" artifact so every PR shows exactly what
+          # the gate will require — and performs the real merge only when
+          # enforcement.mode=binding (a6 re-checks the mode itself). So the merge
+          # gate now runs automatically on every APPROVE rather than by manual
+          # dispatch. a5's REDO dispatch stays binding-gated (it spends rounds).
+          gh workflow run a6-merge-gate.yml --ref main -f pr="$PR" || true
+
       - name: Escalate on infrastructure failure (never silent, §13)
         if: failure()
         run: |
+          # /tmp/panel is created by "Gather PR inputs"; a failure BEFORE that
+          # step (checkout, setup-node, npm ci) would make this redirect fail and
+          # post no comment — violating "never silent" (§13). Ensure it exists.
+          mkdir -p /tmp/panel
           printf '@%s 🛑 The cross-vendor panel workflow **errored** (an infrastructure failure, not a review verdict). Shadow panel is advisory, so merge is not blocked — but this run produced no verdicts.\n\nRun: %s\n' \
             "$REPO_OWNER" "$RUN_URL" > /tmp/panel/err.md
           gh pr comment "$PR" --body-file /tmp/panel/err.md || true

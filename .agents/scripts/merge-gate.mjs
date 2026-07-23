@@ -55,9 +55,18 @@ export function stripReviewedBy(text) {
 }
 
 // Every REQUIRED trailer must appear (as a whole-line fixed-string match) in at
-// least one commit message. Missing => the gate blocks (design §7).
-export function verifyTrailers({ commitMessages, required } = {}) {
-  const present = new Set(asArray(commitMessages).flatMap(extractReviewedBy));
+// least one commit message OR among the merge-time extra trailers. Panel
+// approvals can only arrive as extraTrailers (they are added at merge time, not
+// on the branch commits, §7), so a required trailer they satisfy must be honored
+// here — otherwise a merge-time trailer that cannot satisfy the requirement is
+// useless. Missing from BOTH sources => the gate blocks (design §7).
+export function verifyTrailers({ commitMessages, required, extraTrailers } = {}) {
+  const present = new Set([
+    ...asArray(commitMessages).flatMap(extractReviewedBy),
+    // extraTrailers are discrete trailer strings (not commit bodies); trim each
+    // before the line-anchored match, exactly as buildSquashBody does.
+    ...asArray(extraTrailers).flatMap((t) => extractReviewedBy(String(t).trim())),
+  ]);
   const missing = asArray(required).filter((r) => !present.has(r));
   return { ok: missing.length === 0, missing, present: [...present].sort() };
 }
@@ -113,7 +122,7 @@ export function evaluate({
   requiredChecks = [],
   extraTrailers = [],
 } = {}) {
-  const trailers = verifyTrailers({ commitMessages: commits, required: requiredTrailers });
+  const trailers = verifyTrailers({ commitMessages: commits, required: requiredTrailers, extraTrailers });
   const checks = checksSatisfied({ checkRuns, required: requiredChecks });
   const squashBody = buildSquashBody({ summary, commits, extraTrailers });
 

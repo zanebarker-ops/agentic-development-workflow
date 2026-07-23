@@ -149,11 +149,12 @@ back to a deterministic stub. Add a real key (and set `PANEL_STUB: "0"` in
 .claude/            worker session config: CLAUDE.md, internal specialist
                     commands, defense-in-depth hooks
 .github/workflows/  a0-dispatch · a1-plan · a3-execute · a4-pr-panel ·
-                    a5-autofix · a6-merge-gate · a7-merge-queue · ci ·
-                    setup-labels
+                    a5-autofix · a6-merge-gate · a7-merge-queue · janitor ·
+                    ci · setup-labels
                     (a5/a6 dormant until enforcement.mode=binding;
                      a0-dispatch report-only until concurrency.mode=binding;
-                     a7-merge-queue report-only until merge_queue.mode=binding)
+                     a7-merge-queue report-only until merge_queue.mode=binding;
+                     janitor report-only until janitor.mode=binding)
 plans/              committed plan docs per issue
 docs/               design spec + ADRs
 src/, test/         the TypeScript demo target (eslint · tsc --strict · vitest)
@@ -182,7 +183,7 @@ Verification commands: `npm run lint` · `npm run typecheck` · `npm test`
 | 0 | Skeleton, planner + worker (Anthropic), CI, labels, human reviews everything | done ✓ |
 | 1 | Cross-vendor PR panel (OpenAI + Gemini) in **shadow**, aggregation + round caps live | done ✓ (runs stubbed; add `OPENAI_API_KEY`/`GEMINI_API_KEY` for real reviews) |
 | 2 | Binding review seats, autofix loop, merge-gate bot with trailer preservation | **built dormant** — all plumbing exists behind `enforcement.mode: shadow`; flip is config + keys + calibration ([ADR-003](docs/adr/ADR-003-phase-2-binding-ready-dormant.md)) |
-| 3 | Triage, post-merge verifier, cost ledger + verified pricing, janitor cron | in progress — **cost ledger** core built ([ADR-007](docs/adr/ADR-007-cost-ledger.md)), report-only behind `budgets.ledger_mode: shadow` (fill `budgets.pricing` + wire the ledger write to flip) |
+| 3 | Triage, post-merge verifier, cost ledger + verified pricing, janitor cron | in progress — **cost ledger** ([ADR-007](docs/adr/ADR-007-cost-ledger.md)) and the **janitor** ([ADR-008](docs/adr/ADR-008-janitor.md)) built, report-only behind their policy flags (`budgets.ledger_mode` / `janitor.mode`); post-merge verifier + triage remain |
 | 4 | Fleet features: concurrent issues, nightly batches, portfolio report | in progress — **dispatcher** + **domain gate contract** ([ADR-004](docs/adr/ADR-004-dispatcher-and-gate-contract.md)), the **discovery router** ([ADR-005](docs/adr/ADR-005-discovery-router.md)), and the **merge queue** ([ADR-006](docs/adr/ADR-006-merge-queue.md)) built; all report-only / shadow |
 
 The **discovery router** (`route-discoveries.mjs` + `file-discoveries.sh`, wired

@@ -1,0 +1,199 @@
+# JANITOR (integration plan §1.4, handoff §5) — the backstop that keeps an
+# unattended fleet from drifting. Workflows die (runner eviction, timeout,
+# cancelled concurrency); the dispatcher can miss a drain; labels desync from
+# reality. This cron reconciles that: it resets stuck claims whose run died,
+# escalates a stuck fix that already has a PR, and promotes a held issue whose
+# blocking parent is gone.
+#
+# This workflow only GATHERS state and ENACTS the decision made by the
+# deterministic core, janitor.mjs. Every rule (which claim is stuck, what a
+# stuck claim resets to, when a hold is stranded) lives there, unit-tested.
+#
+# BUILD-NOW / FLIP-LATER (mirrors a0-dispatch). Read from policy.janitor.mode:
+#   * shadow  (default): posts the reconciliation PLAN to the run summary and
+#             changes NO labels. Safe to schedule immediately.
+#   * binding: enacts — resets stuck claims (-> agent:queued), escalates stuck
+#             fixes (-> agent:blocked + owner), and promotes stranded holds
+#             (-> agent:queued), each with a visible comment (never silent).
+#
+# The staleness threshold (policy.janitor.stale_minutes, default 90) exceeds the
+# longest workflow timeout (60m), so a live-but-quiet run is never falsely reset;
+# the no-live-run check is the second guard.
+name: janitor
+
+on:
+  schedule:
+    - cron: "17 * * * *" # hourly; a low-frequency backstop, offset off the hour
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  issues: write # binding relabels/comments; shadow reads only
+  actions: read # list in-progress runs to tell a live claim from a dead one
+
+concurrency:
+  group: janitor
+  cancel-in-progress: false
+
+jobs:
+  janitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      REPO_OWNER: ${{ github.repository_owner }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+
+      - name: Read janitor mode
+        id: mode
+        run: echo "mode=$(node .agents/scripts/policy-get.mjs janitor.mode 2>/dev/null || echo shadow)" >> "$GITHUB_OUTPUT"
+
+      - name: Gather fleet state as data
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/jan
+          NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+          issues_for() { # $1 = label -> [{number,labels[].name,updatedAt,body}]
+            gh issue list --state open --label "$1" --limit 200 \
+              --json number,labels,updatedAt,body 2>/dev/null || echo '[]'
+          }
+
+          # Live head branches: any in-progress/queued run tells us that chain
+          # (agent/issue-N) is still alive, so its claim is NOT stuck.
+          LIVE="$(gh run list --limit 100 --json headBranch,status \
+            --jq '[.[] | select(.status == "in_progress" or .status == "queued" or .status == "requested") | .headBranch]' \
+            2>/dev/null || echo '[]')"
+          jq -e 'type == "array"' <<<"$LIVE" >/dev/null 2>&1 || LIVE='[]'
+
+          # Claim issues (in-progress states a workflow owns) + held backlog.
+          CLAIMS='[]'
+          for L in agent:planning agent:executing pr:fixing; do
+            CLAIMS="$(jq -s 'add | unique_by(.number)' <(printf '%s' "$CLAIMS") <(issues_for "$L"))"
+          done
+          HELD="$(issues_for agent:held)"
+
+          # Build the janitor state record per issue. hasLiveRun = agent/issue-N
+          # is a live head branch. For a held issue, resolve its parent from the
+          # `Parent: #N` body marker and whether that parent is still in flight
+          # (open AND carrying an active agent:*/pr:* label).
+          echo '[]' > /tmp/jan/issues.json
+          add_issue() { # stdin: one issue json ; $1 = held(0/1)
+            local held="$1" issue parent parentInFlight=false pnum
+            issue="$(cat)"
+            local n; n="$(jq -r '.number' <<<"$issue")"
+            local live=false
+            jq -e --arg b "agent/issue-${n}" '.[] | select(. == $b)' <<<"$LIVE" >/dev/null 2>&1 && live=true
+            parent=null
+            if [ "$held" = "1" ]; then
+              pnum="$(jq -r '.body // ""' <<<"$issue" | grep -oiE 'parent:[[:space:]]*#[0-9]+' | grep -oE '[0-9]+' | head -1 || true)"
+              if [ -n "$pnum" ]; then
+                parent="$pnum"
+                local ps
+                ps="$(gh issue view "$pnum" --json state,labels 2>/dev/null || echo '{}')"
+                if [ "$(jq -r '.state // ""' <<<"$ps")" = "OPEN" ] \
+                   && jq -e '[.labels[].name] | any(. == "agent:planning" or . == "agent:executing" or . == "pr:open" or . == "pr:review" or . == "pr:fixing")' <<<"$ps" >/dev/null 2>&1; then
+                  parentInFlight=true
+                fi
+              fi
+            fi
+            jq -n --argjson issue "$issue" --argjson live "$live" \
+                  --argjson parent "${parent:-null}" --argjson pif "$parentInFlight" '{
+              number: $issue.number,
+              labels: [$issue.labels[].name],
+              updatedAt: $issue.updatedAt,
+              hasLiveRun: $live,
+              parent: $parent,
+              parentInFlight: $pif
+            }'
+          }
+
+          for n in $(jq -r '.[].number' <<<"$CLAIMS"); do
+            jq -c --argjson n "$n" '.[] | select(.number == $n)' <<<"$CLAIMS" | add_issue 0 \
+              | jq -s '.[0]' > /tmp/jan/one.json
+            jq -s '.[0] + [.[1]]' /tmp/jan/issues.json /tmp/jan/one.json > /tmp/jan/issues.tmp && mv /tmp/jan/issues.tmp /tmp/jan/issues.json
+          done
+          for n in $(jq -r '.[].number' <<<"$HELD"); do
+            jq -c --argjson n "$n" '.[] | select(.number == $n)' <<<"$HELD" | add_issue 1 \
+              | jq -s '.[0]' > /tmp/jan/one.json
+            jq -s '.[0] + [.[1]]' /tmp/jan/issues.json /tmp/jan/one.json > /tmp/jan/issues.tmp && mv /tmp/jan/issues.tmp /tmp/jan/issues.json
+          done
+
+          jq -n --arg now "$NOW" --slurpfile issues /tmp/jan/issues.json \
+            '{now: $now, issues: ($issues[0] | unique_by(.number))}' > /tmp/jan/state.json
+          echo "Gathered state:"; cat /tmp/jan/state.json
+
+      - name: Compute the reconciliation plan (deterministic)
+        run: |
+          node .agents/scripts/janitor.mjs plan --input /tmp/jan/state.json \
+            --out /tmp/jan/plan.json | tee /tmp/jan/plan.txt
+
+      - name: Publish the plan to the run summary
+        env:
+          MODE: ${{ steps.mode.outputs.mode }}
+        run: |
+          {
+            if [ "$MODE" = "binding" ]; then
+              echo "## 🧹 Janitor — **BINDING**"
+              echo "_Enforcing: the reconciliations below are enacted._"
+            else
+              echo "## 🧹 Janitor — **SHADOW (report-only; no labels changed)**"
+              echo "_Advisory: what the janitor would reconcile. Flip \`janitor.mode\` to binding to enact._"
+            fi
+            echo
+            echo '```'
+            cat /tmp/jan/plan.txt
+            echo '```'
+            echo
+            echo "_[Workflow run](${RUN_URL})._"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Enact the plan (binding only)
+        if: steps.mode.outputs.mode == 'binding'
+        run: |
+          set -euo pipefail
+          # Reset stuck pre-PR claims -> back to the queue (dispatcher retries).
+          for N in $(jq -r '.resetClaims[].number' /tmp/jan/plan.json); do
+            FROM="$(jq -r --argjson n "$N" '.resetClaims[] | select(.number == $n) | .from' /tmp/jan/plan.json)"
+            gh issue edit "$N" --add-label "agent:queued" --remove-label "$FROM" || true
+            {
+              echo "🧹 **Janitor reset** — \`${FROM}\` had no live workflow run and was stale; the owning run appears to have died. Reset to \`agent:queued\` so the pipeline retries."
+              echo
+              echo "Run: ${RUN_URL}"
+            } > /tmp/jan/comment.md
+            gh issue comment "$N" --body-file /tmp/jan/comment.md || true
+          done
+          # Escalate a stuck fix (a PR exists) -> a human decides; never restart.
+          for N in $(jq -r '.escalateClaims[].number' /tmp/jan/plan.json); do
+            FROM="$(jq -r --argjson n "$N" '.escalateClaims[] | select(.number == $n) | .from' /tmp/jan/plan.json)"
+            gh issue edit "$N" --add-label "agent:blocked" --remove-label "$FROM" || true
+            {
+              echo "@${REPO_OWNER} 🛑 **Janitor escalation** — \`${FROM}\` stalled with no live run but a PR already exists, so the janitor will NOT silently restart it. Marked \`agent:blocked\` for a human."
+              echo
+              echo "Run: ${RUN_URL}"
+            } > /tmp/jan/comment.md
+            gh issue comment "$N" --body-file /tmp/jan/comment.md || true
+          done
+          # Promote a stranded hold whose parent is gone.
+          for N in $(jq -r '.promoteHolds[].number' /tmp/jan/plan.json); do
+            gh issue edit "$N" --add-label "agent:queued" --remove-label "agent:held" || true
+            {
+              echo "🧹 **Janitor drain** — the parent PR this issue was held behind is no longer in flight; promoted to \`agent:queued\`."
+              echo
+              echo "Run: ${RUN_URL}"
+            } > /tmp/jan/comment.md
+            gh issue comment "$N" --body-file /tmp/jan/comment.md || true
+          done
+
+      - name: Escalate on infrastructure failure (never silent, §13)
+        if: failure()
+        run: |
+          echo "::warning::janitor errored (infrastructure, not a reconciliation verdict). Run: ${RUN_URL}"

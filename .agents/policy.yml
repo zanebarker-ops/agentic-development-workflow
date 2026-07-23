@@ -97,6 +97,21 @@ merge_queue:
                                      # green that break together, §1.2)
 
 # ----------------------------------------------------------------------------
+# Janitor (integration plan §1.4) — the unattended-fleet backstop. A cron
+# (janitor.yml) reconciles drift the happy path misses: a claim label whose
+# workflow died (reset to agent:queued), a stuck fix that already has a PR
+# (escalate to agent:blocked — never silently restart), and a held issue whose
+# parent is gone (promote to agent:queued). Decisions are deterministic
+# (janitor.mjs). Ships REPORT-ONLY (shadow) — see janitor.yml.
+janitor:
+  mode: shadow                       # shadow = janitor reports the plan, changes
+                                     # no labels; binding = it reconciles for real
+  stale_minutes: 90                  # a claim idle longer than this WITH no live
+                                     # run is treated as dead. MUST exceed the
+                                     # longest workflow timeout (60m) so a
+                                     # live-but-quiet run is never falsely reset.
+
+# ----------------------------------------------------------------------------
 # Discovery router (discovery-router engine spec §7). While the worker implements
 # one approved plan it notices other problems; the router turns each into a
 # DETERMINISTIC routing decision so scope never creeps and nothing is lost. The

@@ -57,8 +57,9 @@ agent:queued → agent:planning → plan:review → plan:approved
 
 | Label | Applied by | Meaning |
 |---|---|---|
-| `agent:found` | discovery router (later) | discovered work, not yet dispatched; dispatcher drains oldest-first |
-| `agent:queued` | human (later: triage seat) | start the pipeline on this issue |
+| `agent:found` | discovery router | discovered work filed as a tracked issue; dispatcher drains oldest-first |
+| `resolved:inline` | discovery router | discovery fixed inline in its parent PR (Closed by that PR) |
+| `agent:queued` | human / triage / dispatcher | start the pipeline on this issue |
 | `agent:held` | dispatcher | ready but held: overlaps an in-flight parent PR, or a cascade-depth hold |
 | `agent:planning` | workflow | planner session in progress |
 | `plan:review` | workflow | plan posted, awaiting approval |
@@ -119,8 +120,9 @@ back to a deterministic stub. Add a real key (and set `PANEL_STUB: "0"` in
 
 ```
 .agents/            policy.yml (autonomy dial) · seats/ (prompts) · adapters/
-                    (vendor stdin→JSON contract) · schema/verdict.schema.json ·
-                    scripts/ (aggregation, caps, gates — deterministic)
+                    (vendor stdin→JSON contract) · schema/ (verdict + discovery) ·
+                    scripts/ (aggregation, caps, gates, dispatch, discovery
+                    routing — deterministic)
 .claude/            worker session config: CLAUDE.md, internal specialist
                     commands, defense-in-depth hooks
 .github/workflows/  a0-dispatch · a1-plan · a3-execute · a4-pr-panel ·
@@ -156,7 +158,16 @@ Verification commands: `npm run lint` · `npm run typecheck` · `npm test`
 | 1 | Cross-vendor PR panel (OpenAI + Gemini) in **shadow**, aggregation + round caps live | done ✓ (runs stubbed; add `OPENAI_API_KEY`/`GEMINI_API_KEY` for real reviews) |
 | 2 | Binding review seats, autofix loop, merge-gate bot with trailer preservation | **built dormant** — all plumbing exists behind `enforcement.mode: shadow`; flip is config + keys + calibration ([ADR-003](docs/adr/ADR-003-phase-2-binding-ready-dormant.md)) |
 | 3 | Triage, post-merge verifier, cost ledger + verified pricing, janitor cron | — |
-| 4 | Fleet features: concurrent issues, nightly batches, portfolio report | in progress — **dispatcher** (concurrency-capped, drain + overlap holds) and **domain gate contract** (`gates.required[]`) built; both report-only ([ADR-004](docs/adr/ADR-004-dispatcher-and-gate-contract.md)) |
+| 4 | Fleet features: concurrent issues, nightly batches, portfolio report | in progress — **dispatcher** + **domain gate contract** ([ADR-004](docs/adr/ADR-004-dispatcher-and-gate-contract.md)) and the **discovery router** ([ADR-005](docs/adr/ADR-005-discovery-router.md)) built; all report-only / shadow |
+
+The **discovery router** (`route-discoveries.mjs` + `file-discoveries.sh`, wired
+into `a3-execute.yml`) turns each problem the worker notices mid-run into a
+**tracked issue**, deterministically: small/in-scope/safe fixes land in the parent
+PR, everything else becomes its own `agent:found` issue the dispatcher runs later.
+The worker only *describes* a discovery — a script, not a prompt, decides where the
+fix lands, so scope never creeps. Ships in `discoveries.mode: shadow` (files issues
++ a rollup comment, applies zero inline fixes); flip to `binding` after calibration.
+See [ADR-005](docs/adr/ADR-005-discovery-router.md).
 
 The **domain gate contract** (`.agents/policy.yml` → `gates.required[]`, resolved
 by `gate-check.mjs`) is the reusability seam: the generic engine reads a declared

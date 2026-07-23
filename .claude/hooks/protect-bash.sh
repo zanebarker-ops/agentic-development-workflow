@@ -10,7 +10,11 @@ CMD=$(jq -r '.tool_input.command // empty' <<<"$INPUT")
 
 # Block any push that targets main (explicitly or via HEAD while on main).
 if grep -Eq 'git[[:space:]]+push' <<<"$CMD"; then
-  if grep -Eq '(^|[[:space:]:])main([[:space:]]|$)' <<<"$CMD"; then
+  # Block only when `main` is the push REF (a bare `main`, or the dest of a
+  # `src:main` refspec) INSIDE the git-push segment — matched up to the next
+  # command separator so it does not trip on `main` mentioned later in a chained
+  # command, e.g. `git push origin feat/x && gh pr create --base main`.
+  if grep -Eq 'git[[:space:]]+push[^;&|]*[[:space:]:]main([[:space:]]|[;&|]|$)' <<<"$CMD"; then
     echo "BLOCKED by .claude/hooks/protect-bash.sh: direct pushes to main are forbidden; use an agent/issue-N branch and a PR." >&2
     exit 2
   fi

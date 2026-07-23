@@ -31,6 +31,19 @@ on:
   schedule:
     - cron: "*/15 * * * *" # the queue depth, not the cadence, bounds throughput
   workflow_dispatch: {}
+  # Reusability seam (§4.3): a consumer's thin caller invokes this via
+  # `uses: …/a7-merge-queue.yml@v1`. The base branch is read from policy
+  # (merge_queue.base_branch), so only policy_path (threaded into
+  # AGENTS_POLICY_PATH) and the optional merge identity are inputs/secrets here.
+  workflow_call:
+    inputs:
+      policy_path:
+        type: string
+        required: false
+        default: .agents/policy.yml
+    secrets:
+      MERGE_BOT_TOKEN:
+        required: false
 
 permissions:
   contents: write # binding: update-branch (rebase) + merge-gate squash-merge; shadow reads only
@@ -53,6 +66,8 @@ jobs:
       GH_REPO: ${{ github.repository }}
       REPO_OWNER: ${{ github.repository_owner }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      # Consumer policy location (reusability seam); every .mjs reads this env.
+      AGENTS_POLICY_PATH: ${{ inputs.policy_path || '.agents/policy.yml' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

@@ -1,0 +1,17 @@
+# Consumer thin caller for the engine's dispatcher (works today).
+# Keep this filename: a0-dispatch.yml.
+name: a0-dispatch
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch: {}
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+jobs:
+  dispatch:
+    uses: zanebarker-ops/agentic-development-workflow/.github/workflows/a0-dispatch.yml@v1
+    with:
+      policy_path: .agents/policy.yml
+    secrets: inherit

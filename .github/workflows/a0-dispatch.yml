@@ -26,6 +26,15 @@ on:
   schedule:
     - cron: "*/15 * * * *" # every 15 min; the cap, not the cadence, bounds parallelism
   workflow_dispatch: {}
+  # Reusability seam (§4.3): a consumer's thin caller invokes this via
+  # `uses: …/a0-dispatch.yml@v1`. policy_path threads into AGENTS_POLICY_PATH,
+  # which every .mjs honors; the default preserves the engine's own behavior.
+  workflow_call:
+    inputs:
+      policy_path:
+        type: string
+        required: false
+        default: .agents/policy.yml
 
 permissions:
   contents: read
@@ -45,6 +54,8 @@ jobs:
       GH_REPO: ${{ github.repository }}
       REPO_OWNER: ${{ github.repository_owner }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      # Consumer policy location (reusability seam); every .mjs reads this env.
+      AGENTS_POLICY_PATH: ${{ inputs.policy_path || '.agents/policy.yml' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

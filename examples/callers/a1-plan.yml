@@ -1,0 +1,20 @@
+# Consumer thin caller for the planner stage — TARGET shape (activates once the
+# engine's a1-plan.yml exposes workflow_call; see OVERLAY.md §2). Keep this
+# filename: a1-plan.yml. The `issues`/`issue_comment` event propagates into the
+# reusable workflow, so no event data is forwarded — only config.
+name: a1-plan
+on:
+  issues:
+    types: [labeled]
+  issue_comment:
+    types: [created]
+permissions:
+  contents: write
+  issues: write
+jobs:
+  plan:
+    uses: zanebarker-ops/agentic-development-workflow/.github/workflows/a1-plan.yml@v1
+    with:
+      base_branch: dev # this repo merges into dev, not main
+      policy_path: .agents/policy.yml
+    secrets: inherit

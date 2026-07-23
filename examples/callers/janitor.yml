@@ -1,0 +1,17 @@
+# Consumer thin caller for the engine's janitor (works today).
+# Keep this filename: janitor.yml.
+name: janitor
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch: {}
+permissions:
+  contents: read
+  issues: write
+  actions: read
+jobs:
+  janitor:
+    uses: zanebarker-ops/agentic-development-workflow/.github/workflows/janitor.yml@v1
+    with:
+      policy_path: .agents/policy.yml # override if you keep policy elsewhere
+    secrets: inherit

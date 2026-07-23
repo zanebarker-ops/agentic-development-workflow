@@ -25,6 +25,16 @@ on:
   schedule:
     - cron: "17 * * * *" # hourly; a low-frequency backstop, offset off the hour
   workflow_dispatch: {}
+  # Reusability seam (§4.3): a consumer repo's thin caller invokes this via
+  # `uses: …/janitor.yml@v1`. policy_path lets the consumer keep policy elsewhere;
+  # it threads into AGENTS_POLICY_PATH, which every .mjs already honors. Absent
+  # (the engine's own schedule/dispatch), the default preserves current behavior.
+  workflow_call:
+    inputs:
+      policy_path:
+        type: string
+        required: false
+        default: .agents/policy.yml
 
 permissions:
   contents: read
@@ -44,6 +54,8 @@ jobs:
       GH_REPO: ${{ github.repository }}
       REPO_OWNER: ${{ github.repository_owner }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      # Consumer policy location (reusability seam); every .mjs reads this env.
+      AGENTS_POLICY_PATH: ${{ inputs.policy_path || '.agents/policy.yml' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

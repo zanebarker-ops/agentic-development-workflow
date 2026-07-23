@@ -107,6 +107,70 @@ jobs:
             npm run test:agents; all must pass before you finish. Do not run git.
           claude_args: --model ${{ steps.model.outputs.model }} --allowedTools "Read,Glob,Grep,LS,Write,Edit,MultiEdit,Bash(npm:*),Bash(npx vitest:*),Bash(node .agents/scripts/policy-get.mjs:*)" --max-turns 200
 
+      - name: Resolve discoveries mode from policy
+        id: dmode
+        run: echo "mode=$(node .agents/scripts/policy-get.mjs discoveries.mode 2>/dev/null || echo shadow)" >> "$GITHUB_OUTPUT"
+
+      - name: Route discoveries (deterministic; no side effects, spec §4)
+        # The worker only NOTICED problems (appended to discoveries.ndjson). The
+        # router decides WHERE each fix lands — the worker never applies an
+        # out-of-scope change. An under-scoped plan writes scope-change.md, which
+        # the existing checkpoint below catches and routes to a re-plan.
+        id: route
+        run: |
+          if [ ! -f .agents/out/discoveries.ndjson ]; then
+            echo "no discoveries.ndjson — worker noticed nothing to route"
+            echo "escalate=0" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Real changed set = what the worker touched (modified + staged + new).
+          { git diff --name-only; git diff --name-only --cached; \
+            git ls-files --others --exclude-standard; } | sort -u > /tmp/changed.txt
+          node .agents/scripts/route-discoveries.mjs \
+            --discoveries .agents/out/discoveries.ndjson \
+            --plan "plans/issue-${ISSUE_NUMBER}.md" \
+            --changed /tmp/changed.txt \
+            --out .agents/out/discovery-plan.json \
+            --scope-change-out .agents/out/scope-change.md
+          ESC=$(jq '.escalate | length' .agents/out/discovery-plan.json)
+          echo "escalate=$ESC" >> "$GITHUB_OUTPUT"
+          echo "discovery-plan.json:"; cat .agents/out/discovery-plan.json
+
+      - name: Bounded inline pass — apply ONLY routed inline fixes (binding only, spec §6.4)
+        # Dormant in shadow (discoveries.mode default). In binding the worker is
+        # re-invoked constrained to discovery-plan.inline[]; the router already
+        # guaranteed each is in-scope, safe-category, and within the size/blast
+        # budget, so scope cannot creep. Skipped when a force-routed escalation is
+        # pending (a human decides first).
+        if: steps.dmode.outputs.mode == 'binding' && steps.route.outputs.escalate == '0'
+        uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          prompt: |
+            The deterministic router approved a bounded set of inline fixes.
+            Read .agents/out/discovery-plan.json (the "inline" array) and
+            .agents/out/discoveries.ndjson (the full records, joined by id).
+            Apply ONLY those fixes — do not touch any other file or any discovery
+            not listed in "inline". Then run npm run lint, npm run typecheck,
+            npm test and npm run test:agents; all must pass. Do not run git.
+          claude_args: --model ${{ steps.model.outputs.model }} --allowedTools "Read,Glob,Grep,LS,Edit,MultiEdit,Bash(npm:*),Bash(npx vitest:*)" --max-turns 80
+
+      - name: Inline-overflow backstop (binding only, spec §6.4)
+        # Field backstop: if the applied inline diff grossly exceeds the router's
+        # own estimate, the plan was under-scoped after all — stop and re-plan
+        # rather than shipping a surprise mega-diff.
+        if: steps.dmode.outputs.mode == 'binding' && steps.route.outputs.escalate == '0' && hashFiles('.agents/out/discovery-plan.json') != ''
+        run: |
+          EST=$(jq '.budget.inline_lines // 0' .agents/out/discovery-plan.json)
+          ACTUAL=$(git diff --numstat -- ':!.agents/out' | awk '{a+=$1+$2} END{print a+0}')
+          MARGIN=$((EST * 3 + 30))
+          echo "inline estimate=${EST} lines, actual applied=${ACTUAL} lines, margin=${MARGIN}"
+          if [ "$ACTUAL" -gt "$MARGIN" ]; then
+            printf 'Inline fixes applied %s lines, far over the routed estimate %s (margin %s). Plan under-scoped.\n' \
+              "$ACTUAL" "$EST" "$MARGIN" > .agents/out/scope-change.md
+          fi
+
       - name: Scope-change checkpoint (design §10)
         id: scope
         run: |
@@ -172,6 +236,42 @@ jobs:
             --body-file /tmp/pr-body.md)
           echo "url=$URL" >> "$GITHUB_OUTPUT"
 
+      - name: File discoveries as tracked issues + rollup (spec §5)
+        # The only GitHub writer in the router. Runs AFTER the PR exists (needs its
+        # number for Fixed-in-PR/Closes) and after the worker's verification, so a
+        # failing run never litters child issues. Every discovery becomes an issue;
+        # in shadow inline items are filed as backlog (nothing was applied).
+        if: hashFiles('.agents/out/discovery-plan.json') != ''
+        env:
+          PR_URL: ${{ steps.pr.outputs.url }}
+        run: |
+          PR_NUM=$(gh pr view "$PR_URL" --json number --jq '.number')
+          # Parent's discovery-depth (body marker) drives the cascade governor;
+          # default 0 for a human-filed root issue.
+          DEPTH=$(grep -oiE 'discovery-depth:[[:space:]]*[0-9]+' /tmp/agent-context/issue-body.txt 2>/dev/null | grep -oE '[0-9]+' | head -n1 || true)
+          PARENT_DEPTH="${DEPTH:-0}" bash .agents/scripts/file-discoveries.sh \
+            --plan-json .agents/out/discovery-plan.json \
+            --discoveries .agents/out/discoveries.ndjson \
+            --issue "$ISSUE_NUMBER" --pr "$PR_NUM"
+
+      - name: Overlay hook — post-file bookkeeping (spec §11, optional)
+        # A consuming repo attaches worktree/bead/memory side-effects here without
+        # editing engine code. Engine calls it only if present, passing the plan.
+        if: hashFiles('.agents/hooks/discovery-post-file.sh') != ''
+        run: bash .agents/hooks/discovery-post-file.sh .agents/out/discovery-plan.json || true
+
+      - name: Discovery escalation → block parent (never silent, spec §6.3)
+        # A force-routed discovery (repo-declared, e.g. security-P1 / destructive
+        # schema) needs a human before this work merges. The discovery itself is
+        # already filed agent:blocked by the filer; here we also block the parent
+        # and skip the review panel so no review budget is spent while blocked.
+        if: steps.route.outputs.escalate != '0' && steps.route.outputs.escalate != ''
+        run: |
+          gh issue edit "$ISSUE_NUMBER" --add-label "agent:blocked"
+          printf '@%s 🚨 A discovery from this run is **force-routed** and needs your decision before this PR merges. See the discovery rollup on the PR (the escalated issue carries agent:blocked). The review panel was not dispatched while blocked.\n\nWorkflow run: %s\n' \
+            "$REPO_OWNER" "$RUN_URL" > /tmp/disc-escalate.md
+          gh issue comment "$ISSUE_NUMBER" --body-file /tmp/disc-escalate.md || true
+
       - name: Dispatch CI on the agent branch
         # Pushes made with GITHUB_TOKEN never fire push/pull_request events
         # (GitHub limitation, see ADR-001) — workflow_dispatch is the documented
@@ -181,6 +281,8 @@ jobs:
       - name: Dispatch cross-vendor PR panel (shadow, Phase 1)
         # Same GITHUB_TOKEN limitation — dispatch a4 explicitly. The panel is
         # advisory in shadow, so a dispatch failure must never fail execution.
+        # Skipped while a force-routed discovery is pending a human (spec §6.3).
+        if: steps.route.outputs.escalate == '0' || steps.route.outputs.escalate == ''
         env:
           PR_URL: ${{ steps.pr.outputs.url }}
         run: |

@@ -75,6 +75,38 @@ drain:
                                      # its still-in-flight parent PR's diff until the
                                      # parent merges (deterministic file-set check)
 
+# ----------------------------------------------------------------------------
+# Discovery router (discovery-router engine spec §7). While the worker implements
+# one approved plan it notices other problems; the router turns each into a
+# DETERMINISTIC routing decision so scope never creeps and nothing is lost. The
+# worker only NOTICES and DESCRIBES (appends to discoveries.ndjson); it may NOT
+# decide whether a problem modifies the current PR's scope — route-discoveries.mjs
+# does, from the plan's declared scope + these caps. EVERY discovery becomes a
+# tracked issue; size/scope decides only WHERE the fix lands, never WHETHER it is
+# tracked. Three independent inline ceilings (category, per-fix size, count/blast)
+# mean no single loosened knob reopens the mega-PR door.
+discoveries:
+  mode: shadow                       # shadow = file issues + rollup comment only,
+                                     # ZERO inline apply; binding = bounded inline
+                                     # pass activates. Ship shadow 5-10 PRs, then flip.
+  always_file_issue: true            # EVERY discovery gets a tracked issue
+  inline:
+    allowed_categories: [bug, test-gap, docs]  # repos tune; NEVER unsafe categories
+    max_inline_fixes: 3              # count ceiling per run
+    max_fix_lines: 15               # per-fix size ceiling
+    default_blast_radius_lines: 40   # fallback; the plan's own Blast-radius value wins
+  followup:
+    default_label: agent:found
+    auto_queue: true                 # add agent:queued so the dispatcher can start it
+    max_auto_queued_per_run: 5       # cascade governor: overflow filed held (§5a)
+    cascade_depth: 2                 # at discovery-depth >= this, file held, never queue
+    dedup: true
+  force_route: []                    # REPO-SUPPLIED via overlay (spec §11). Each rule is
+                                     # an object; a discovery matches when every key equals
+                                     # the record's field, e.g.
+                                     # [{category: security, severity: P1},
+                                     #  {category: schema, destructive: true}]
+
 # NOT YET ENFORCED (P3-1): declarative until Phase 3 wiring reads these; labels
 # that would force gates regardless of the dial.
 risk_overrides:

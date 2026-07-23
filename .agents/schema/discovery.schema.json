@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/zanebarker-ops/agentic-development-workflow/.agents/schema/discovery.schema.json",
+  "title": "Discovery record",
+  "description": "One noticed problem the worker appends to .agents/out/discoveries.ndjson (one JSON object per line). This is DATA, not a decision: the worker describes the problem; route-discoveries.mjs deterministically decides where the fix lands (inline / followup / escalate). Paths are repo-relative ONLY — never an absolute or sibling-worktree path (spec §3, §11 path safety).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "title",
+    "description",
+    "file",
+    "category",
+    "severity",
+    "estimated_lines"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "Worker-generated slug, unique within the run; the join key between discovery-plan.json (routing) and this record (content).",
+      "minLength": 1
+    },
+    "title": {
+      "type": "string",
+      "description": "Short imperative title; also the source of the dedup_key keyword tokens.",
+      "minLength": 1
+    },
+    "description": {
+      "type": "string",
+      "description": "One paragraph including reproduction.",
+      "minLength": 1
+    },
+    "file": {
+      "type": "string",
+      "description": "Repo-relative path ONLY (never absolute / sibling-worktree). Used for the scope check and the dedup_key basename.",
+      "minLength": 1
+    },
+    "line": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Optional 1-based line; 0 when unknown."
+    },
+    "category": {
+      "type": "string",
+      "enum": ["bug", "test-gap", "docs", "security", "schema", "refactor", "data-loss"]
+    },
+    "severity": {
+      "type": "string",
+      "enum": ["P1", "P2", "P3"]
+    },
+    "estimated_lines": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Worker's estimate of the fix size; compared against inline.max_fix_lines and the blast-radius budget."
+    },
+    "proposed_disposition": {
+      "type": "string",
+      "enum": ["fix_inline", "file_followup"],
+      "description": "Advisory only — the router may override. When unsure, the worker sets file_followup (spec §8)."
+    },
+    "evidence": {
+      "type": "string",
+      "description": "Why the worker believes this is in or out of scope."
+    },
+    "suggested_labels": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "destructive": {
+      "type": "boolean",
+      "description": "Optional flag a repo's overlay/classifier may set (e.g. destructive DDL); matched by force_route rules such as {category: schema, destructive: true}."
+    }
+  }
+}

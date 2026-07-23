@@ -6,7 +6,9 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { Ajv2020 } from "ajv/dist/2020.js";
-import { selectAdapter, VENDOR_ADAPTERS, PANEL_SEATS } from "./run-panel.mjs";
+import { selectAdapter, resolveModel, VENDOR_ADAPTERS, PANEL_SEATS } from "./run-panel.mjs";
+
+const VMODELS = { openai: "gpt-5", google: "gemini-2.5-pro", xai: "grok-4" };
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, "..", "..");
@@ -44,6 +46,27 @@ test("selectAdapter never routes to anthropic (worker vendor is not on the panel
   // in for the first *mappable* vendor, never anthropic.
   const c = selectAdapter(["anthropic", "google"], [], true);
   assert.equal(c.vendor, "google");
+});
+
+// --- resolveModel: vendor-aware model on substitution -----------------------
+
+test("resolveModel uses the seat's model on its primary vendor", () => {
+  assert.equal(resolveModel("openai", true, "gpt-5", VMODELS), "gpt-5");
+});
+
+test("resolveModel uses the fallback vendor's default model on substitution", () => {
+  // review-security (primary google) substituting to openai must NOT send
+  // gemini-2.5-pro (which OpenAI 404s on) — it uses openai's default.
+  assert.equal(resolveModel("openai", false, "gemini-2.5-pro", VMODELS), "gpt-5");
+});
+
+test("resolveModel returns null when a fallback vendor has no default model", () => {
+  assert.equal(resolveModel("openai", false, "gemini-2.5-pro", {}), null);
+});
+
+test("resolveModel falls back to the vendor default when a primary has no model", () => {
+  assert.equal(resolveModel("openai", true, null, VMODELS), "gpt-5");
+  assert.equal(resolveModel("openai", true, null, {}), null);
 });
 
 // --- stub adapter: keyless, schema-valid verdict ----------------------------

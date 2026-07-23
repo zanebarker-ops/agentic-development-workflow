@@ -176,6 +176,20 @@ round_caps:                          # from production convergence data (design 
   ship_after_clean_rounds: 5         # no P1 findings in N rounds -> ship
 
 # ----------------------------------------------------------------------------
+# Default model per vendor — the single source of truth for concrete model IDs
+# (design §6, "only vendor adapters know concrete model IDs"; one policy replaced
+# seven hardcoded versions). A seat runs its own `model` on its PRIMARY vendor;
+# when it substitutes to a fallback vendor (primary's key absent, a later
+# vendor's present, or the primary degraded mid-run), run-panel resolves the
+# model from here so the fallback runs a real model of THAT vendor instead of
+# 404-ing on a foreign id (design §5 substitution, degrade loudly not silently).
+# ----------------------------------------------------------------------------
+vendor_models:
+  openai: gpt-5
+  google: gemini-2.5-pro
+  xai: grok-4
+
+# ----------------------------------------------------------------------------
 # Seats. mode: "off" | "shadow" | "binding".
 # Every NEW seat ships in shadow and flips to binding only after a human has
 # reviewed 5-10 PRs of its verdicts (design §9, kill switches).

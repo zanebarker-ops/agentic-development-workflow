@@ -1,0 +1,143 @@
+# DISPATCHER (integration plan §1.1) — the missing consumer. The engine plans and
+# runs ONE human-labelled chain at a time; the dispatcher is what runs the queued
+# backlog in parallel, under a concurrency cap, without a terminal open.
+#
+# This workflow only GATHERS state (in-flight / queued / held issues) and ENACTS
+# the decision made by the deterministic core, dispatch.mjs. Every rule that
+# could race or clobber (the cap, overlap holds, drain order) lives in that
+# unit-tested module — never here, never in a prompt.
+#
+# BUILD-NOW / FLIP-LATER (mirrors a6-merge-gate). Read from policy.concurrency.mode:
+#   * shadow  (default): posts the dispatch PLAN to the run summary and changes
+#             NO labels. Safe to schedule immediately — it shows exactly what a
+#             capped dispatcher would start/hold/promote. Watch it for 5-10 ticks.
+#   * binding: additionally CLAIMS work — promotes drained backlog (agent:found ->
+#             agent:queued) and marks overlap holds (agent:held). Flipping binding
+#             also requires making agent:queued a dispatcher-gated state so the cap
+#             is real (a1-plan currently starts on agent:queued directly); that
+#             intake rewire is the documented flip step, not done here.
+#
+# Concurrency guard (§1.1): a single-flight `concurrency:` group is the backstop so
+# two dispatch ticks never grab the same slot. Hardening (design §13): minimal
+# permissions; issue facts reach the shell only as data via gh/jq, never `${{ }}`.
+name: a0-dispatch
+
+on:
+  schedule:
+    - cron: "*/15 * * * *" # every 15 min; the cap, not the cadence, bounds parallelism
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  issues: write # binding mode relabels backlog/holds; shadow reads only
+  pull-requests: read # read in-flight PRs' changed files for the overlap check
+
+concurrency:
+  group: a0-dispatch
+  cancel-in-progress: false
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      REPO_OWNER: ${{ github.repository_owner }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+
+      - name: Read dispatch mode
+        id: mode
+        run: echo "mode=$(node .agents/scripts/policy-get.mjs concurrency.mode 2>/dev/null || echo shadow)" >> "$GITHUB_OUTPUT"
+
+      - name: Gather fleet state as data
+        # In-flight = any issue currently mid-chain. Queued = ready. Held = backlog
+        # the dispatcher may drain. Labels are queried OR-wise (gh AND-joins
+        # --label) and unioned by number. Queued `parent`/`files` are supplied by
+        # the discovery router (deferred) — absent here, so overlap holds stay
+        # inert until that lands; in-flight PR files are gathered now so the check
+        # is live the moment the router fills them in.
+        run: |
+          set -euo pipefail
+          issues_for() { # $1 = label -> JSON array [{number,createdAt}]
+            gh issue list --state open --label "$1" --limit 200 \
+              --json number,createdAt 2>/dev/null || echo '[]'
+          }
+
+          IN='[]'
+          for L in agent:planning agent:executing pr:open pr:review pr:fixing; do
+            IN="$(jq -s 'add | unique_by(.number)' <(printf '%s' "$IN") <(issues_for "$L"))"
+          done
+
+          QUEUED="$(issues_for agent:queued)"
+
+          HELD='[]'
+          for L in agent:found agent:held; do
+            HELD="$(jq -s 'add | unique_by(.number)' <(printf '%s' "$HELD") <(issues_for "$L"))"
+          done
+
+          # Attach each in-flight issue's open-PR changed files (repo-relative) for
+          # the overlap check. Best-effort: no PR yet -> empty file set.
+          IN_WITH_FILES='[]'
+          for N in $(jq -r '.[].number' <<<"$IN"); do
+            FILES="$(gh pr list --state open --head "agent/issue-${N}" \
+              --json files --jq '[.[0].files[]?.path]' 2>/dev/null || echo '[]')"
+            jq -e 'type == "array"' <<<"$FILES" >/dev/null 2>&1 || FILES='[]'
+            IN_WITH_FILES="$(jq --argjson n "$N" --argjson f "$FILES" \
+              '. + [{number: $n, prFiles: $f}]' <<<"$IN_WITH_FILES")"
+          done
+
+          jq -n --argjson inFlight "$IN_WITH_FILES" --argjson queued "$QUEUED" --argjson held "$HELD" \
+            '{inFlight: $inFlight, queued: $queued, held: $held}' > /tmp/state.json
+          echo "Gathered state:"; cat /tmp/state.json
+
+      - name: Compute the dispatch plan (deterministic)
+        run: |
+          node .agents/scripts/dispatch.mjs --input /tmp/state.json --out /tmp/plan.json \
+            | tee /tmp/plan.txt
+
+      - name: Publish the plan to the run summary
+        env:
+          MODE: ${{ steps.mode.outputs.mode }}
+        run: |
+          {
+            if [ "$MODE" = "binding" ]; then
+              echo "## 🚦 Dispatcher — **BINDING**"
+              echo "_Enforcing: backlog promoted and overlap holds marked below._"
+            else
+              echo "## 🚦 Dispatcher — **SHADOW (report-only; no labels changed)**"
+              echo "_Advisory: what a capped dispatcher would do. Flip \`concurrency.mode\` to binding to enact._"
+            fi
+            echo
+            echo '```'
+            cat /tmp/plan.txt
+            echo '```'
+            echo
+            echo "_[Workflow run](${RUN_URL})._"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Enact the plan (binding only)
+        if: steps.mode.outputs.mode == 'binding'
+        run: |
+          set -euo pipefail
+          # Drain: promote the oldest held backlog into the ready queue.
+          for N in $(jq -r '.promote[].number' /tmp/plan.json); do
+            gh issue edit "$N" --add-label "agent:queued" \
+              --remove-label "agent:found" --remove-label "agent:held" || true
+          done
+          # Overlap holds: park follow-ups that would clobber an in-flight parent.
+          for N in $(jq -r '.holdOverlap[].number' /tmp/plan.json); do
+            gh issue edit "$N" --add-label "agent:held" --remove-label "agent:queued" || true
+          done
+
+      - name: Escalate on infrastructure failure (never silent, §13)
+        if: failure()
+        run: |
+          echo "::warning::a0-dispatch errored (infrastructure, not a dispatch verdict). Run: ${RUN_URL}"

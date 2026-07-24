@@ -101,10 +101,9 @@ jobs:
           repository: ${{ steps.engine.outputs.repo }}
           ref: ${{ github.job_workflow_sha }}
           path: .engine
-          # The engine repo is private, so a consumer's GITHUB_TOKEN cannot read
-          # it: provision a read-only ENGINE_TOKEN (OVERLAY.md §5). Inside this
-          # repo GITHUB_TOKEN suffices and the fallback keeps working if the
-          # engine ever goes public.
+          # The engine is a PUBLIC repo, so the caller's GITHUB_TOKEN can clone
+          # it and consumers need no secret. ENGINE_TOKEN stays as an optional
+          # override for a fork/mirror kept private (OVERLAY.md §5).
           token: ${{ secrets.ENGINE_TOKEN || secrets.GITHUB_TOKEN }}
           # SECURITY (§13): do NOT leave the token in .engine/.git/config. This
           # checkout is read-only (never pushed from), and the same job runs an

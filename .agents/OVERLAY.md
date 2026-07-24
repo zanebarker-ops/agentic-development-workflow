@@ -75,12 +75,14 @@ appear in your commits or diffs. `npm ci` runs **inside `$ENGINE`**: the engine
 installs only its own dependencies, never yours — see the `worker-pre.sh` hook
 (§3) if the worker needs your toolchain installed first.
 
-Consequence for a **private** engine: your repo's `GITHUB_TOKEN` cannot read
-another repository, so that checkout uses `ENGINE_TOKEN` when present (§5). Give
-that token **read-only Contents on the engine repo and nothing else** — the
-engine checks out with `persist-credentials: false`, so it is never written to
-`.git/config` where the worker seat (or anything issue text induces it to do)
-could read it.
+The engine repo is **public**, so your `GITHUB_TOKEN` clones it and **no secret
+is needed**. (It is public precisely so any owner can consume it: GitHub lets a
+*private* repo's reusable workflows be used only by repos owned by the same user
+or org — no token can lift that, since it blocks `uses:` resolution itself, not
+the checkout.) `ENGINE_TOKEN` remains an optional override if you point a caller
+at a private fork or mirror; the checkout uses `persist-credentials: false`
+either way, so no credential is ever written to `.git/config` where the worker
+seat could read it.
 
 ---
 
@@ -108,9 +110,8 @@ Two stage-shape exceptions:
 Secrets are declared `required: false` and consumed from `secrets: inherit`:
 `ANTHROPIC_API_KEY` (planner/worker), `OPENAI_API_KEY` / `GEMINI_API_KEY` /
 `XAI_API_KEY` (panel, optional), `MERGE_BOT_TOKEN` (merge identity, flip only),
-and **`ENGINE_TOKEN`** — read-only access to the private engine repo for the
-self-checkout (§1). Without it a consumer run fails at the engine checkout; the
-engine's own runs fall back to `GITHUB_TOKEN` and need nothing.
+and **`ENGINE_TOKEN`** — optional, and unnecessary against the public engine
+(§1); supply it only when a caller points at a private fork or mirror.
 
 Everything else that varies per repo is **policy**, not an input — one dial,
 read from `policy_path`:
@@ -164,11 +165,10 @@ as trust grows.
    (start every mode at `shadow`).
 3. Add each gate implementation + its CI job (the check names must match
    `gates.required[]`).
-4. Add secrets: `ENGINE_TOKEN` (read-only, contents-only fine-grained PAT on the
-   engine repo — required for the engine self-checkout while the engine is
-   private) and `ANTHROPIC_API_KEY`; vendor keys + `MERGE_BOT_TOKEN` at the flip.
-   Also allow the engine repo's workflows to be used by your repo (engine repo →
-   Settings → Actions → Access).
+4. Add secrets: `ANTHROPIC_API_KEY`; vendor keys + `MERGE_BOT_TOKEN` at the
+   flip. Nothing is needed for the engine itself — it is public. (Only a private
+   fork/mirror of the engine needs `ENGINE_TOKEN`: a read-only, contents-only
+   fine-grained PAT on that repo.)
 5. Branch protection on your base branch: require the `gates.required[]` checks
    by job name; disallow direct pushes. "Allow Actions to create PRs."
 6. Copy the engine's `.claude/commands/*.md` (internal specialist reviews) and

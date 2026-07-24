@@ -9,9 +9,10 @@ full contract. Three rules:
    dispatches your own same-named caller — so the chain resolves with no wiring.
 2. Each caller keeps the real trigger and `uses:` the engine at a pinned tag,
    forwarding `policy_path`/`base_branch` and `secrets: inherit`.
-3. Provision `ENGINE_TOKEN` (read-only PAT on the engine repo). The engine checks
-   *itself* out beside your repo at runtime — a reusable workflow only ever gets
-   the caller's checkout — and the engine repo is private (OVERLAY.md §1, §5).
+3. Nothing else to provision: the engine checks *itself* out beside your repo at
+   runtime — a reusable workflow only ever gets the caller's checkout — and the
+   engine is a public repo, so your `GITHUB_TOKEN` clones it (OVERLAY.md §1).
+   `ENGINE_TOKEN` is only for pointing a caller at a private fork or mirror.
 
 There are exactly two shapes:
 

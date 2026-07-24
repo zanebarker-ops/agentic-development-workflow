@@ -61,13 +61,25 @@ that varies per repo is policy, not an input** — one dial, read through
 `policy-get.mjs` from `AGENTS_POLICY_PATH`. That is what keeps the engine from
 growing a per-repo flag every time a repo differs.
 
-## Private engine, read-only token
+## The engine repo is public — because private could not work
 
-The engine repo is private, and a consumer's `GITHUB_TOKEN` cannot read another
-repository. The self-checkout uses `secrets.ENGINE_TOKEN || secrets.GITHUB_TOKEN`:
-consumers provision one read-only fine-grained PAT; inside this repo the fallback
-applies and nothing is needed. If the engine is ever made public, consumers can
-drop the secret with no code change.
+The engine started private, with the self-checkout taking
+`secrets.ENGINE_TOKEN || secrets.GITHUB_TOKEN` so consumers could supply a
+read-only PAT. Provisioning proved that insufficient: GitHub allows a **private**
+repo's reusable workflows to be used only by repos owned by the **same user or
+organization**, and the first intended consumer (SafeGamer) lives in a different
+org than this engine. No token fixes that — the restriction blocks `uses:`
+resolution, not the checkout.
+
+So the engine is **public**. Any owner can consume it, and no consumer secret is
+needed at all. `ENGINE_TOKEN` is kept as an optional override for a private
+fork/mirror, and the checkout keeps `persist-credentials: false` regardless — a
+credential must never sit in `.git/config` in a job that also runs an LLM seat
+with Read/Grep over the workspace.
+
+Nothing in the repo is confidential: policy is modes/budgets/model IDs, and a
+full-history secret scan was clean before publication. What *is* secret stays in
+Actions secrets, which are per-repo and unaffected by visibility.
 
 ## Consequences
 

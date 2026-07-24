@@ -1,0 +1,23 @@
+# Consumer thin caller for a DISPATCH-INPUT stage. Keep this filename:
+# a4-pr-panel.yml. The stage is started by `gh workflow run a4-pr-panel.yml
+# --ref <base> -f pr=N` (a3/a5 chain to it that way), so the caller keeps the
+# workflow_dispatch trigger and FORWARDS that input to the engine.
+name: a4-pr-panel
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "PR number to review"
+        required: true
+        type: string
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  panel:
+    uses: zanebarker-ops/agentic-development-workflow/.github/workflows/a4-pr-panel.yml@v1
+    with:
+      pr: ${{ inputs.pr }} # forward the dispatch input
+      base_branch: dev
+      policy_path: .agents/policy.yml
+    secrets: inherit

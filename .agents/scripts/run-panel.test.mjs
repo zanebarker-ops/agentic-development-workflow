@@ -1,12 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync, readdirSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, readdirSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { Ajv2020 } from "ajv/dist/2020.js";
-import { selectAdapter, VENDOR_ADAPTERS, PANEL_SEATS } from "./run-panel.mjs";
+import { selectAdapter, composeSeatPrompt, VENDOR_ADAPTERS, PANEL_SEATS } from "./run-panel.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, "..", "..");
@@ -104,4 +104,45 @@ test("run-panel skips every seat when no key and stub disabled (no files)", () =
   ], { encoding: "utf8", env: { ...process.env, PANEL_STUB: "", OPENAI_API_KEY: "", GEMINI_API_KEY: "", XAI_API_KEY: "" } });
   assert.equal(res.status, 0, res.stderr);
   assert.deepEqual(readdirSync(out), []);
+});
+
+// --- reusability seam: consumer policy path + seat overlays ----------------
+
+test("run-panel reads policy from AGENTS_POLICY_PATH (consumer policy, seam §4.3)", () => {
+  // A policy that turns every panel seat off must silence the panel. If the
+  // driver ignored AGENTS_POLICY_PATH it would fall back to the engine's own
+  // policy (seats in shadow) and write verdicts anyway.
+  const dir = mkdtempSync(join(tmpdir(), "panel-policy-"));
+  const policy = join(dir, "policy.yml");
+  writeFileSync(policy, "seats:\n" + PANEL_SEATS.map((s) => `  ${s}:\n    mode: "off"\n    vendors: [openai]\n`).join(""));
+  const out = join(dir, "out");
+  const res = spawnSync("node", [join(here, "run-panel.mjs"), "--out-dir", out], {
+    encoding: "utf8",
+    env: { ...process.env, PANEL_STUB: "1", AGENTS_POLICY_PATH: policy },
+  });
+  assert.equal(res.status, 0, res.stderr);
+  assert.deepEqual(readdirSync(out), []);
+});
+
+test("composeSeatPrompt returns the engine seat unchanged when no overlay exists", () => {
+  const engineSeats = join(repoRoot, ".agents", "seats");
+  const empty = mkdtempSync(join(tmpdir(), "overlay-none-"));
+  const p = composeSeatPrompt("review-security", engineSeats, empty);
+  assert.equal(p, readFileSync(join(engineSeats, "review-security.md"), "utf8"));
+});
+
+test("composeSeatPrompt appends a consumer overlay AFTER the engine seat", () => {
+  const engineSeats = join(repoRoot, ".agents", "seats");
+  const consumer = mkdtempSync(join(tmpdir(), "overlay-"));
+  mkdirSync(join(consumer, "seats"), { recursive: true });
+  writeFileSync(join(consumer, "seats", "review-security.overlay.md"), "RLS conventions live in supabase/migrations.\n");
+  const p = composeSeatPrompt("review-security", engineSeats, join(consumer, "seats"));
+  const base = readFileSync(join(engineSeats, "review-security.md"), "utf8");
+  assert.ok(p.startsWith(base), "engine seat must come first");
+  assert.ok(p.includes("RLS conventions live in supabase/migrations."));
+  assert.ok(p.indexOf("Repository overlay") > base.length - 1, "overlay must be labelled and appended");
+});
+
+test("composeSeatPrompt returns null for an unknown seat (SKIPPED, never silent)", () => {
+  assert.equal(composeSeatPrompt("no-such-seat", join(repoRoot, ".agents", "seats"), tmpdir()), null);
 });

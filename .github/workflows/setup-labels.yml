@@ -4,6 +4,16 @@ name: setup-labels
 
 on:
   workflow_dispatch: {}
+  # Reusability seam (§4.3): a consumer's thin caller invokes this via
+  # `uses: …/setup-labels.yml@v1` to sync the ENGINE's label set (the label
+  # names are a must-not-change contract, OVERLAY.md §3) into its own repo —
+  # sync-labels.sh reads labels.json from wherever the script itself lives.
+  workflow_call:
+    secrets:
+      ENGINE_TOKEN:
+        # Read-only access to the (private) engine repo for the self-checkout;
+        # omit when the caller lives in the engine repo itself (OVERLAY.md §5).
+        required: false
 
 permissions:
   contents: read # actions/checkout needs read access to fetch the repo
@@ -15,8 +25,50 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+
+      # Reusability seam (§4.3): the checkout above is the CALLER's repo — the
+      # github context always belongs to the caller — so in a consumer run the
+      # engine's own scripts/seats/adapters/schema are not on disk at all. Check
+      # the engine out beside it, pinned to the exact commit of the reusable
+      # workflow being run, and read engine code from $ENGINE. In the engine's
+      # own runs job_workflow_ref is empty, $ENGINE is "." and every path below
+      # resolves exactly as it did before the seam.
+      - name: Resolve the engine checkout (reusability seam)
+        id: engine
+        env:
+          JOB_WORKFLOW_REF: ${{ github.job_workflow_ref }}
+        run: |
+          if [ -z "$JOB_WORKFLOW_REF" ]; then
+            { echo "dir=."; echo "repo="; } >> "$GITHUB_OUTPUT"
+            echo "ENGINE=." >> "$GITHUB_ENV"
+            exit 0
+          fi
+          { echo "dir=.engine"; printf 'repo=%s\n' "$(printf '%s' "$JOB_WORKFLOW_REF" | cut -d/ -f1,2)"; } >> "$GITHUB_OUTPUT"
+          echo "ENGINE=.engine" >> "$GITHUB_ENV"
+          # Never let the engine checkout leak into a consumer's commits or diffs.
+          echo "/.engine/" >> "$(git rev-parse --git-dir)/info/exclude"
+
+      - name: Check out the engine at the called ref
+        if: steps.engine.outputs.repo != ''
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.engine.outputs.repo }}
+          ref: ${{ github.job_workflow_sha }}
+          path: .engine
+          # The engine repo is private, so a consumer's GITHUB_TOKEN cannot read
+          # it: provision a read-only ENGINE_TOKEN (OVERLAY.md §5). Inside this
+          # repo GITHUB_TOKEN suffices and the fallback keeps working if the
+          # engine ever goes public.
+          token: ${{ secrets.ENGINE_TOKEN || secrets.GITHUB_TOKEN }}
+          # SECURITY (§13): do NOT leave the token in .engine/.git/config. This
+          # checkout is read-only (never pushed from), and the same job runs an
+          # LLM seat with Read/Glob/Grep over the workspace — a persisted
+          # credential would be readable by it (and by anything issue text can
+          # induce it to do). Nothing downstream needs the credential.
+          persist-credentials: false
+
       - name: Sync labels
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-        run: bash .agents/scripts/sync-labels.sh
+        run: bash "$ENGINE/.agents/scripts/sync-labels.sh"

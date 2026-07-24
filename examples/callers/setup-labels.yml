@@ -1,0 +1,13 @@
+# Consumer thin caller for the label sync. Keep this filename: setup-labels.yml.
+# It syncs the ENGINE's label set (a must-not-change contract, OVERLAY.md §3)
+# into this repo — run it once at onboarding and after any engine label change.
+name: setup-labels
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+  issues: write
+jobs:
+  sync:
+    uses: zanebarker-ops/agentic-development-workflow/.github/workflows/setup-labels.yml@v1
+    secrets: inherit

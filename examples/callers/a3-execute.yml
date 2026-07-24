@@ -1,0 +1,20 @@
+# Consumer thin caller for the execute stage. Keep this filename: a3-execute.yml.
+# The `issues` event propagates into the reusable workflow, so no event data is
+# forwarded — only config. `actions: write` is required: a3 dispatches your own
+# ci.yml and a4-pr-panel.yml (GITHUB_TOKEN pushes fire no events; see ADR-001).
+name: a3-execute
+on:
+  issues:
+    types: [labeled]
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+  actions: write
+jobs:
+  execute:
+    uses: zanebarker-ops/agentic-development-workflow/.github/workflows/a3-execute.yml@v1
+    with:
+      base_branch: dev # the draft PR is opened against this branch
+      policy_path: .agents/policy.yml
+    secrets: inherit

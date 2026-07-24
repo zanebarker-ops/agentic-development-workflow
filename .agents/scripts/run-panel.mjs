@@ -58,8 +58,26 @@ export function selectAdapter(vendors, availableKeys, stub) {
 }
 
 function readPolicySeats() {
-  const policy = parseYaml(readFileSync(join(repoRoot, ".agents", "policy.yml"), "utf8"));
+  // Reusability seam (§4.3): policy belongs to the CONSUMER, not the engine —
+  // AGENTS_POLICY_PATH is how a1..a7 point every script at it (workspace-
+  // relative). repoRoot is only the fallback for the engine's own runs.
+  const policyPath = process.env.AGENTS_POLICY_PATH ?? join(repoRoot, ".agents", "policy.yml");
+  const policy = parseYaml(readFileSync(policyPath, "utf8"));
   return policy.seats ?? {};
+}
+
+// Seat prompt = the ENGINE's seat (resolved next to this script) plus, if the
+// consuming repo supplies one, its `<seat>.overlay.md` appended (OVERLAY.md §3).
+// The overlay adds repo conventions; it is appended AFTER the engine seat and
+// labelled, so it can never be mistaken for — or silently replace — the seat's
+// own non-negotiables. Exported for tests.
+export function composeSeatPrompt(seat, engineSeatsDir, overlaySeatsDir) {
+  const enginePath = join(engineSeatsDir, `${seat}.md`);
+  if (!existsSync(enginePath)) return null;
+  const base = readFileSync(enginePath, "utf8");
+  const overlayPath = join(overlaySeatsDir, `${seat}.overlay.md`);
+  if (!existsSync(overlayPath)) return base;
+  return `${base}\n\n---\n\n# Repository overlay (additions only — never overrides the seat above)\n\n${readFileSync(overlayPath, "utf8")}`;
 }
 
 function parseArgs(argv) {
@@ -107,14 +125,16 @@ function main(argv) {
     const choice = selectAdapter(cfg.vendors ?? [], availableKeys, stub);
     if (!choice) { console.error(`run-panel: ${seat} SKIPPED (no vendor key; PANEL_STUB unset)`); summary.push(`${seat}: SKIPPED (no key)`); continue; }
 
-    const seatPromptPath = join(repoRoot, ".agents", "seats", `${seat}.md`);
-    if (!existsSync(seatPromptPath)) { console.error(`run-panel: ${seat} SKIPPED (no seat prompt)`); summary.push(`${seat}: SKIPPED (no prompt)`); continue; }
-
-    const input = JSON.stringify({
+    // Engine seat + optional consumer overlay. The overlay lives in the
+    // WORKSPACE (the repo under review), the seat next to this script.
+    const seatPrompt = composeSeatPrompt(
       seat,
-      seat_prompt: readFileSync(seatPromptPath, "utf8"),
-      plan, diff, context,
-    });
+      join(repoRoot, ".agents", "seats"),
+      join(process.cwd(), ".agents", "seats"),
+    );
+    if (seatPrompt === null) { console.error(`run-panel: ${seat} SKIPPED (no seat prompt)`); summary.push(`${seat}: SKIPPED (no prompt)`); continue; }
+
+    const input = JSON.stringify({ seat, seat_prompt: seatPrompt, plan, diff, context });
 
     const env = { ...process.env, ADAPTER_MODEL: cfg.model ?? "" };
     if (choice.mode === "stub") { env.STUB_VENDOR = choice.vendor; delete env.ADAPTER_MODEL; }

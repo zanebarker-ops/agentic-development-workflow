@@ -31,6 +31,27 @@ on:
   schedule:
     - cron: "*/15 * * * *" # the queue depth, not the cadence, bounds throughput
   workflow_dispatch: {}
+  # Reusability seam (§4.3): a consumer's thin caller invokes this via
+  # `uses: …/a7-merge-queue.yml@v1`. base_branch is optional here and wins when
+  # given, so a consumer can set the branch once per caller like every other
+  # stage; unset, the queue keeps reading merge_queue.base_branch from policy.
+  workflow_call:
+    inputs:
+      base_branch:
+        type: string
+        required: false
+        default: ""
+      policy_path:
+        type: string
+        required: false
+        default: .agents/policy.yml
+    secrets:
+      MERGE_BOT_TOKEN:
+        required: false
+      ENGINE_TOKEN:
+        # Read-only access to the (private) engine repo for the self-checkout;
+        # omit when the caller lives in the engine repo itself (OVERLAY.md §5).
+        required: false
 
 permissions:
   contents: write # binding: update-branch (rebase) + merge-gate squash-merge; shadow reads only
@@ -53,21 +74,78 @@ jobs:
       GH_REPO: ${{ github.repository }}
       REPO_OWNER: ${{ github.repository_owner }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      # Consumer policy location (reusability seam); every .mjs reads this env.
+      AGENTS_POLICY_PATH: ${{ inputs.policy_path || '.agents/policy.yml' }}
     steps:
       - uses: actions/checkout@v4
+
+      # Reusability seam (§4.3): the checkout above is the CALLER's repo — the
+      # github context always belongs to the caller — so in a consumer run the
+      # engine's own scripts/seats/adapters/schema are not on disk at all. Check
+      # the engine out beside it, pinned to the exact commit of the reusable
+      # workflow being run, and read engine code from $ENGINE. In the engine's
+      # own runs job_workflow_ref is empty, $ENGINE is "." and every path below
+      # resolves exactly as it did before the seam.
+      - name: Resolve the engine checkout (reusability seam)
+        id: engine
+        env:
+          JOB_WORKFLOW_REF: ${{ github.job_workflow_ref }}
+        run: |
+          if [ -z "$JOB_WORKFLOW_REF" ]; then
+            { echo "dir=."; echo "repo="; } >> "$GITHUB_OUTPUT"
+            echo "ENGINE=." >> "$GITHUB_ENV"
+            exit 0
+          fi
+          { echo "dir=.engine"; printf 'repo=%s\n' "$(printf '%s' "$JOB_WORKFLOW_REF" | cut -d/ -f1,2)"; } >> "$GITHUB_OUTPUT"
+          echo "ENGINE=.engine" >> "$GITHUB_ENV"
+          # Never let the engine checkout leak into a consumer's commits or diffs.
+          echo "/.engine/" >> "$(git rev-parse --git-dir)/info/exclude"
+
+      - name: Check out the engine at the called ref
+        if: steps.engine.outputs.repo != ''
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.engine.outputs.repo }}
+          ref: ${{ github.job_workflow_sha }}
+          path: .engine
+          # The engine repo is private, so a consumer's GITHUB_TOKEN cannot read
+          # it: provision a read-only ENGINE_TOKEN (OVERLAY.md §5). Inside this
+          # repo GITHUB_TOKEN suffices and the fallback keeps working if the
+          # engine ever goes public.
+          token: ${{ secrets.ENGINE_TOKEN || secrets.GITHUB_TOKEN }}
+          # SECURITY (§13): do NOT leave the token in .engine/.git/config. This
+          # checkout is read-only (never pushed from), and the same job runs an
+          # LLM seat with Read/Glob/Grep over the workspace — a persisted
+          # credential would be readable by it (and by anything issue text can
+          # induce it to do). Nothing downstream needs the credential.
+          persist-credentials: false
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
-      - run: npm ci --ignore-scripts
+          cache-dependency-path: ${{ steps.engine.outputs.dir }}/package-lock.json
+      # Only the ENGINE's own dependencies (yaml, ajv) — a consumer's build
+      # tooling is the consumer's business (see the worker-pre hook, OVERLAY §3).
+      - name: Install engine dependencies
+        working-directory: ${{ steps.engine.outputs.dir }}
+        run: npm ci --ignore-scripts
 
       - name: Read merge-queue config
         id: cfg
+        env:
+          INPUT_BASE: ${{ inputs.base_branch }}
         run: |
+          # Base branch resolution (reusability seam): the caller's input wins, so
+          # a consumer sets the branch once per caller like every other stage;
+          # policy is the fallback (and stays the engine's own source of truth).
+          BASE="${INPUT_BASE:-}"
+          [ -n "$BASE" ] || BASE="$(node "$ENGINE/.agents/scripts/policy-get.mjs" merge_queue.base_branch 2>/dev/null || echo main)"
+          [ -n "$BASE" ] || BASE=main
           {
-            echo "mode=$(node .agents/scripts/policy-get.mjs merge_queue.mode 2>/dev/null || echo shadow)"
-            echo "base=$(node .agents/scripts/policy-get.mjs merge_queue.base_branch 2>/dev/null || echo main)"
-            echo "smoke=$(node .agents/scripts/policy-get.mjs merge_queue.post_merge_smoke 2>/dev/null || echo true)"
+            echo "mode=$(node "$ENGINE/.agents/scripts/policy-get.mjs" merge_queue.mode 2>/dev/null || echo shadow)"
+            echo "base=${BASE}"
+            echo "smoke=$(node "$ENGINE/.agents/scripts/policy-get.mjs" merge_queue.post_merge_smoke 2>/dev/null || echo true)"
           } >> "$GITHUB_OUTPUT"
 
       - name: Gather the queue as data (open non-draft PRs to base)
@@ -86,7 +164,7 @@ jobs:
             > /tmp/mq/queue.json || echo '[]' > /tmp/mq/queue.json
           jq -e 'type == "array"' /tmp/mq/queue.json >/dev/null 2>&1 || echo '[]' > /tmp/mq/queue.json
 
-          node .agents/scripts/merge-queue.mjs order --input /tmp/mq/queue.json \
+          node "$ENGINE/.agents/scripts/merge-queue.mjs" order --input /tmp/mq/queue.json \
             --out /tmp/mq/order.json | tee /tmp/mq/order.txt
           FRONT="$(jq -r '.front // empty' /tmp/mq/order.json)"
           echo "front=${FRONT}" >> "$GITHUB_OUTPUT"
@@ -131,7 +209,7 @@ jobs:
       - name: Decide the front action (deterministic)
         if: steps.order.outputs.front != ''
         run: |
-          node .agents/scripts/merge-queue.mjs decide \
+          node "$ENGINE/.agents/scripts/merge-queue.mjs" decide \
             --pr /tmp/mq/pr.json --checks /tmp/mq/checks.json \
             --out /tmp/mq/decision.json | tee /tmp/mq/decision.txt
 
@@ -173,7 +251,7 @@ jobs:
               # Single choke point: merge-gate.sh re-verifies trailers + gates and
               # squash-merges PRESERVING every Reviewed-By trailer. It self-checks
               # enforcement.mode, so it only merges when that is also binding.
-              bash .agents/scripts/merge-gate.sh --pr "$FRONT" --execute || true
+              bash "$ENGINE/.agents/scripts/merge-gate.sh" --pr "$FRONT" --execute || true
               if [ "$SMOKE" = "true" ]; then
                 # Post-merge integration smoke: re-run the declared gates on the base
                 # to catch SEMANTIC conflicts — two PRs each green that break together.

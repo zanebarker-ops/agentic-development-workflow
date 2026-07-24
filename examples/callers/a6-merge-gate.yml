@@ -1,0 +1,26 @@
+# Consumer thin caller for the merge gate (a DISPATCH-INPUT stage). Keep this
+# filename: a6-merge-gate.yml. a4 (on APPROVE) and a5 (on SHIP) chain to it with
+# `gh workflow run a6-merge-gate.yml --ref <base> -f pr=N`, so the caller keeps
+# the workflow_dispatch trigger and forwards `pr`.
+# Report-only until your policy sets enforcement.mode: binding (and the merge
+# identity MERGE_BOT_TOKEN is provisioned).
+name: a6-merge-gate
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "PR number to run the merge gate on"
+        required: true
+        type: string
+permissions:
+  contents: read
+  checks: read # the gate verifies your gates.required[] checks on the head SHA
+  pull-requests: write
+jobs:
+  merge-gate:
+    uses: zanebarker-ops/agentic-development-workflow/.github/workflows/a6-merge-gate.yml@v1
+    with:
+      pr: ${{ inputs.pr }}
+      base_branch: dev # whose branch protection supplies the required-check fallback
+      policy_path: .agents/policy.yml
+    secrets: inherit
